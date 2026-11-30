@@ -11,7 +11,7 @@ cp deploy/.env.example deploy/.env
 chmod 600 deploy/.env
 ```
 
-在 `deploy/.env` 填写独立的数据库密码、首次管理员密码和网关密钥。数据库和网关数据库密码可分别用 `openssl rand -hex 24` 生成。网关管理密钥使用 `sk-` 前缀加独立随机值，加密盐可用 `openssl rand -hex 32` 生成，`DLC_AI_CREDENTIAL_KEY` 用 `openssl rand -base64 32` 生成。管理员密码至少 12 位，并控制在 72 字节以内。备份时一并保管加密盐和应用凭据密钥。
+在 `deploy/.env` 填写独立的数据库密码、首次管理员密码和网关密钥。数据库和网关数据库密码可分别用 `openssl rand -hex 24` 生成。网关管理密钥使用 `sk-` 前缀加独立随机值，加密盐可用 `openssl rand -hex 32` 生成，`DLC_AI_CREDENTIAL_KEY` 用 `openssl rand -base64 32` 生成。芋道登录支持 4 到 16 位密码，建议用 `openssl rand -base64 12` 生成 16 位随机管理员密码。备份时一并保管加密盐和应用凭据密钥。
 
 ```bash
 docker compose --env-file deploy/.env -f deploy/compose.yaml up --build -d --wait

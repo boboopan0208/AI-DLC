@@ -10,6 +10,10 @@ psql_dlc() {
 }
 
 if [ "$(psql_dlc -Atc "SELECT to_regclass('public.system_users') IS NOT NULL")" = f ]; then
+    if [ "${#DLC_ADMIN_PASSWORD}" -lt 4 ] || [ "${#DLC_ADMIN_PASSWORD}" -gt 16 ]; then
+        echo 'DLC_ADMIN_PASSWORD must be 4 to 16 characters for the upstream login endpoint.' >&2
+        exit 1
+    fi
     psql_dlc --single-transaction -f /dlc/bootstrap/yudao-seed.sql -f /dlc/bootstrap/bootstrap.sql
 fi
 if [ "$(psql_dlc -Atc "SELECT to_regclass('public.qrtz_locks') IS NOT NULL")" = f ]; then

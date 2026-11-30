@@ -18,7 +18,8 @@ async function send(path, data, method) {
 }
 async function api(path, data, method) {
   const body = await (await send('/admin-api' + path, data, method)).json();
-  assert.equal(body.code, 0, path + ' code ' + body.code);
+  const detail = typeof body.msg === 'string' ? body.msg.replaceAll(password, '[hidden]').slice(0, 250) : '';
+  assert.equal(body.code, 0, path + ' code ' + body.code + ' ' + detail);
   return body.data;
 }
 const html = await (await send('/dlc/plan')).text();
