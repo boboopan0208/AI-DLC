@@ -1,0 +1,6 @@
+/.dlc-local/
+.env
+.env.*
+!.env.example
+*.pem
+*.key

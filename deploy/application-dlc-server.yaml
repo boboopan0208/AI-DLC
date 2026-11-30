@@ -1,0 +1,56 @@
+server:
+  port: 48080
+  forward-headers-strategy: framework
+
+spring:
+  datasource:
+    dynamic:
+      primary: master
+      datasource:
+        master:
+          driver-class-name: org.postgresql.Driver
+          url: jdbc:postgresql://database:5432/ai_dlc
+          username: dlc
+          password: ${DLC_DB_PASSWORD}
+  data:
+    redis:
+      host: cache
+      port: 6379
+      database: 0
+  quartz:
+    auto-startup: false
+    job-store-type: jdbc
+    jdbc:
+      initialize-schema: never
+    properties:
+      org.quartz.jobStore.driverDelegateClass: org.quartz.impl.jdbcjobstore.PostgreSQLDelegate
+  boot:
+    admin:
+      client:
+        enabled: false
+
+yudao:
+  captcha:
+    enable: false
+  security:
+    mock-enable: false
+  api-encrypt:
+    enable: false
+  demo: false
+
+justauth:
+  enabled: false
+
+logging:
+  file:
+    name: /tmp/ai-dlc.log
+  level:
+    cn.iocoder.yudao.framework.apilog.core.interceptor.ApiAccessLogInterceptor: WARN
+
+wx:
+  mp:
+    app-id: dlc-server
+    secret: not-configured
+  miniapp:
+    appid: dlc-server
+    secret: not-configured

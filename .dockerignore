@@ -1,0 +1,10 @@
+.git
+.dlc-local
+**/node_modules
+**/target
+**/dist
+**/.env
+**/.env.*
+!deploy/.env.example
+**/*.pem
+**/*.key
