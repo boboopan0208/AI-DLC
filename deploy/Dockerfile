@@ -2,6 +2,7 @@
 FROM node:24-bookworm AS source
 WORKDIR /src
 COPY dev/prepare-source.mjs dev/
+COPY demo/export.js demo/
 COPY platform platform
 
 FROM source AS frontend
