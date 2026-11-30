@@ -103,7 +103,7 @@ services:
       gateway:
         condition: service_healthy
     healthcheck:
-      test: [CMD-SHELL, 'reply=$$(curl -fsS "http://127.0.0.1:48080/admin-api/system/tenant/get-id-by-name?name=AI%20DLC") && printf "%s\n" "$$reply" | grep -q ''"code":0'' && printf "%s\n" "$$reply" | grep -Eq ''"data":[1-9][0-9]*''']
+      test: [CMD, java, -cp, /opt/dlc, ApiHealth]
       interval: 6s
       timeout: 4s
       retries: 36

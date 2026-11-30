@@ -26,6 +26,8 @@ WORKDIR /src
 COPY --from=backend-source /src/.dlc-local/upstream/backend/ .
 RUN --mount=type=cache,target=/root/.m2 \
     mvn -B -ntp -pl yudao-server -am -Dmaven.test.skip=true package
+COPY deploy/ApiHealth.java /src/ApiHealth.java
+RUN javac -d /health /src/ApiHealth.java
 
 FROM postgres:17 AS database-init
 COPY --from=backend-source /src/yudao-seed.sql /dlc/bootstrap/yudao-seed.sql
@@ -37,10 +39,9 @@ ENTRYPOINT ["/dlc/migrate.sh"]
 
 FROM eclipse-temurin:25-jre-noble AS api
 WORKDIR /opt/dlc
-RUN apt-get update && apt-get install -y --no-install-recommends curl \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd --system dlc && useradd --system --gid dlc --create-home dlc
+RUN groupadd --system dlc && useradd --system --gid dlc --create-home dlc
 COPY --from=backend /src/yudao-server/target/yudao-server.jar ./app.jar
+COPY --from=backend /health/ApiHealth.class ./
 COPY deploy/application-dlc-server.yaml ./application-dlc-server.yaml
 USER dlc
 ENTRYPOINT ["java", "-jar", "/opt/dlc/app.jar", "--spring.profiles.active=dlc-server", "--spring.config.additional-location=file:/opt/dlc/application-dlc-server.yaml"]
