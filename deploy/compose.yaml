@@ -1,0 +1,132 @@
+name: ai-dlc
+
+services:
+  database:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ai_dlc
+      POSTGRES_USER: dlc
+      POSTGRES_PASSWORD: ${DLC_DB_PASSWORD:?Set DLC_DB_PASSWORD}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 24
+    restart: unless-stopped
+
+  migrate:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: database-init
+    environment:
+      POSTGRES_HOST: database
+      POSTGRES_DB: ai_dlc
+      POSTGRES_USER: dlc
+      POSTGRES_PASSWORD: ${DLC_DB_PASSWORD:?Set DLC_DB_PASSWORD}
+      DLC_ADMIN_PASSWORD: ${DLC_ADMIN_PASSWORD:?Set the initial admin password}
+    depends_on:
+      database:
+        condition: service_healthy
+
+  cache:
+    image: redis:7.4-alpine
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+    restart: unless-stopped
+
+  gateway-database:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: dlc_gateway
+      POSTGRES_USER: dlc_gateway
+      POSTGRES_PASSWORD: ${DLC_GATEWAY_DB_PASSWORD:?Set a URL-safe gateway database password}
+    volumes:
+      - gateway-database:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, dlc_gateway, -d, dlc_gateway]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+    restart: unless-stopped
+
+  gateway:
+    image: ghcr.io/berriai/litellm:v1.108.18
+    environment:
+      DATABASE_URL: postgresql://dlc_gateway:${DLC_GATEWAY_DB_PASSWORD:?Set DLC_GATEWAY_DB_PASSWORD}@gateway-database:5432/dlc_gateway
+      DLC_AI_GATEWAY_ADMIN_KEY: ${DLC_AI_GATEWAY_ADMIN_KEY:?Set a private gateway key}
+      LITELLM_SALT_KEY: ${DLC_GATEWAY_SALT_KEY:?Set and retain the gateway salt key}
+      LITELLM_OFFLINE_MODE: "true"
+      DO_NOT_TRACK: "true"
+    command: [--config, /app/dlc-config.yaml, --port, "4000"]
+    volumes:
+      - ../dev/gateway/config.yaml:/app/dlc-config.yaml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:4000/health/liveliness", timeout=3).close()']
+      interval: 5s
+      timeout: 4s
+      retries: 36
+      start_period: 10s
+    depends_on:
+      gateway-database:
+        condition: service_healthy
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: api
+    environment:
+      DLC_DB_PASSWORD: ${DLC_DB_PASSWORD:?Set DLC_DB_PASSWORD}
+      DLC_AI_GATEWAY_URL: http://gateway:4000
+      DLC_AI_GATEWAY_ADMIN_KEY: ${DLC_AI_GATEWAY_ADMIN_KEY:?Set DLC_AI_GATEWAY_ADMIN_KEY}
+      DLC_AI_CREDENTIAL_KEY: ${DLC_AI_CREDENTIAL_KEY:?Set a Base64-encoded 32-byte key}
+      DLC_AI_INTERNAL_MODEL_ORIGINS: ${DLC_AI_INTERNAL_MODEL_ORIGINS:-http://host.docker.internal:11434,http://host.docker.internal:8000}
+      DLC_AI_CLOUD_MODEL_ORIGINS: ${DLC_AI_CLOUD_MODEL_ORIGINS:-catalog}
+      DLC_WEKNORA_API_URL: ${DLC_WEKNORA_API_URL:-}
+      DLC_WEKNORA_API_KEY: ${DLC_WEKNORA_API_KEY:-}
+      DLC_WEKNORA_LIBRARY_ID: ${DLC_WEKNORA_LIBRARY_ID:-}
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=65
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      cache:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, java, -cp, /opt/dlc, ApiHealth]
+      interval: 6s
+      timeout: 4s
+      retries: 36
+      start_period: 15s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: web
+    ports:
+      - "${DLC_BIND_ADDRESS:-127.0.0.1}:${DLC_HTTP_PORT:-3210}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/health']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  database:
+  gateway-database:

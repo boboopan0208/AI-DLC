@@ -1,0 +1,19 @@
+services:
+  fixture:
+    image: node:24-bookworm
+    command: [node, /test/gateway-fixture.mjs, --provider]
+    environment:
+      DLC_FIXTURE_HOST: 0.0.0.0
+    volumes:
+      - ../dev/gateway-fixture.mjs:/test/gateway-fixture.mjs:ro
+    healthcheck:
+      test: [CMD, node, -e, 'fetch("http://127.0.0.1:49152/calls").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))']
+      interval: 3s
+      timeout: 4s
+      retries: 20
+  api:
+    environment:
+      DLC_AI_INTERNAL_MODEL_ORIGINS: http://fixture:49152
+    depends_on:
+      fixture:
+        condition: service_healthy

@@ -1,0 +1,32 @@
+services:
+  database:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: dlc_gateway
+      POSTGRES_USER: dlc_gateway
+      POSTGRES_PASSWORD: ${DLC_GATEWAY_DB_PASSWORD:?Set a URL-safe gateway database password}
+    volumes:
+      - gateway-database:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U dlc_gateway -d dlc_gateway]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  gateway:
+    image: ghcr.io/berriai/litellm:v1.108.18
+    environment:
+      DATABASE_URL: postgresql://dlc_gateway:${DLC_GATEWAY_DB_PASSWORD}@database:5432/dlc_gateway
+      DLC_AI_GATEWAY_ADMIN_KEY: ${DLC_AI_GATEWAY_ADMIN_KEY:?Set a private gateway management key}
+      LITELLM_SALT_KEY: ${DLC_GATEWAY_SALT_KEY:?Set and retain a private gateway encryption key}
+      LITELLM_OFFLINE_MODE: "true"
+      DO_NOT_TRACK: "true"
+    command: [--config, /app/dlc-config.yaml, --port, "4000"]
+    volumes:
+      - ./config.yaml:/app/dlc-config.yaml:ro
+    ports:
+      - "127.0.0.1:49151:4000"
+    depends_on:
+      database:
+        condition: service_healthy
+volumes:
+  gateway-database:

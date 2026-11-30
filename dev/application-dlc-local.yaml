@@ -1,0 +1,62 @@
+server:
+  address: 127.0.0.1
+  port: ${DLC_API_PORT:48080}
+
+dlc:
+  weknora:
+    api-url: ${DLC_WEKNORA_API_URL:}
+    api-key: ${DLC_WEKNORA_API_KEY:}
+    library-id: ${DLC_WEKNORA_LIBRARY_ID:}
+
+spring:
+  datasource:
+    dynamic:
+      primary: master
+      datasource:
+        master:
+          driver-class-name: org.postgresql.Driver
+          url: jdbc:postgresql://127.0.0.1:54329/${DLC_DATABASE_NAME:ai_dlc}
+          username: dlc_dev
+          password: ${DLC_DB_PASSWORD}
+  data:
+    redis:
+      host: 127.0.0.1
+      port: ${DLC_CACHE_PORT:46379}
+      database: 0
+  quartz:
+    auto-startup: false
+    job-store-type: jdbc
+    jdbc:
+      initialize-schema: never
+    properties:
+      org.quartz.jobStore.driverDelegateClass: org.quartz.impl.jdbcjobstore.PostgreSQLDelegate
+  boot:
+    admin:
+      client:
+        enabled: false
+
+yudao:
+  captcha:
+    enable: false
+  security:
+    mock-enable: false
+  api-encrypt:
+    enable: false
+  demo: false
+
+justauth:
+  enabled: false
+
+logging:
+  level:
+    cn.iocoder.yudao.framework.apilog.core.interceptor.ApiAccessLogInterceptor: WARN
+
+# The upstream system module creates WeChat SDK beans during startup.
+# Local credentials are deliberately placeholders.
+wx:
+  mp:
+    app-id: dlc-local
+    secret: not-configured
+  miniapp:
+    appid: dlc-local
+    secret: not-configured

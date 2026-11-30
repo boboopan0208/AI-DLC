@@ -1,0 +1,45 @@
+name: Deployment smoke test
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deployment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check launcher diagnostics
+        run: node --test dev/check-models.test.mjs
+      - name: Create temporary deployment settings
+        shell: bash
+        run: |
+          admin_password="$(openssl rand -base64 12)"
+          echo "::add-mask::$admin_password"
+          echo "DLC_ADMIN_PASSWORD=$admin_password" >> "$GITHUB_ENV"
+          umask 077
+          {
+            echo "DLC_ADMIN_PASSWORD=$admin_password"
+            echo "DLC_DB_PASSWORD=$(openssl rand -hex 24)"
+            echo "DLC_GATEWAY_DB_PASSWORD=$(openssl rand -hex 24)"
+            echo "DLC_AI_GATEWAY_ADMIN_KEY=sk-$(openssl rand -hex 32)"
+            echo "DLC_GATEWAY_SALT_KEY=$(openssl rand -hex 32)"
+            echo "DLC_AI_CREDENTIAL_KEY=$(openssl rand -base64 32)"
+          } > deploy/.env
+      - name: Build and start a clean Linux stack
+        run: docker compose --env-file deploy/.env -f deploy/compose.yaml -f deploy/compose.test.yaml up --build -d --wait --wait-timeout 300
+      - name: Verify same-origin API, migrations, gateway and generated files
+        run: node deploy/verify-deployment.mjs
+      - name: Service state
+        if: failure()
+        run: docker compose --env-file deploy/.env -f deploy/compose.yaml -f deploy/compose.test.yaml ps -a
+      - name: Stop the test stack
+        if: always()
+        run: |
+          if [ -f deploy/.env ]; then
+            docker compose --env-file deploy/.env -f deploy/compose.yaml -f deploy/compose.test.yaml down --volumes
+          fi
