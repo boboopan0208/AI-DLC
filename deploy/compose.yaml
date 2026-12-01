@@ -79,6 +79,19 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  renderer:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: renderer
+    networks: [render]
+    healthcheck:
+      test: [CMD, node, -e, 'fetch("http://127.0.0.1:49158/health").then(r=>{if(!r.ok)process.exitCode=1}).catch(()=>process.exitCode=1)']
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    restart: unless-stopped
+
   api:
     build:
       context: ..
@@ -89,18 +102,23 @@ services:
       DLC_AI_GATEWAY_URL: http://gateway:4000
       DLC_AI_GATEWAY_ADMIN_KEY: ${DLC_AI_GATEWAY_ADMIN_KEY:?Set DLC_AI_GATEWAY_ADMIN_KEY}
       DLC_AI_CREDENTIAL_KEY: ${DLC_AI_CREDENTIAL_KEY:?Set a Base64-encoded 32-byte key}
+      DLC_RENDER_URL: http://renderer:49158
+      DLC_DIRECTORY_LDAP_ORIGINS: ${DLC_DIRECTORY_LDAP_ORIGINS:-}
       DLC_AI_INTERNAL_MODEL_ORIGINS: ${DLC_AI_INTERNAL_MODEL_ORIGINS:-http://host.docker.internal:11434,http://host.docker.internal:8000}
       DLC_AI_CLOUD_MODEL_ORIGINS: ${DLC_AI_CLOUD_MODEL_ORIGINS:-catalog}
       DLC_WEKNORA_API_URL: ${DLC_WEKNORA_API_URL:-}
       DLC_WEKNORA_API_KEY: ${DLC_WEKNORA_API_KEY:-}
       DLC_WEKNORA_LIBRARY_ID: ${DLC_WEKNORA_LIBRARY_ID:-}
       JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=65
+    networks: [default, render]
     depends_on:
       migrate:
         condition: service_completed_successfully
       cache:
         condition: service_healthy
       gateway:
+        condition: service_healthy
+      renderer:
         condition: service_healthy
     healthcheck:
       test: [CMD, java, -cp, /opt/dlc, ApiHealth]
@@ -130,3 +148,7 @@ services:
 volumes:
   database:
   gateway-database:
+
+networks:
+  render:
+    internal: true

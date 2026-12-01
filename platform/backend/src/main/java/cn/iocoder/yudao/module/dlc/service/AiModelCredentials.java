@@ -36,14 +36,17 @@ public class AiModelCredentials {
 
     public void stage(long tenant, UUID connection, String key) {
         if (key == null) return;
+        jdbc.sql("INSERT INTO dlc_ai_pending_credential (tenant_id, connection_id, encrypted_key) VALUES (:tenant, :id, :key)")
+                .param("tenant", tenant).param("id", connection).param("key", seal(tenant, connection, key, "")).update();
+    }
+
+    String seal(long tenant, UUID connection, String key, String domain) {
         byte[] nonce = new byte[NONCE_BYTES];
         random.nextBytes(nonce);
         try {
-            byte[] encrypted = cipher(Cipher.ENCRYPT_MODE, tenant, connection, nonce).doFinal(key.getBytes(StandardCharsets.UTF_8));
-            String payload = Base64.getEncoder().encodeToString(ByteBuffer.allocate(nonce.length + encrypted.length)
+            byte[] encrypted = cipher(Cipher.ENCRYPT_MODE, tenant, connection, nonce, domain).doFinal(key.getBytes(StandardCharsets.UTF_8));
+            return Base64.getEncoder().encodeToString(ByteBuffer.allocate(nonce.length + encrypted.length)
                     .put(nonce).put(encrypted).array());
-            jdbc.sql("INSERT INTO dlc_ai_pending_credential (tenant_id, connection_id, encrypted_key) VALUES (:tenant, :id, :key)")
-                    .param("tenant", tenant).param("id", connection).param("key", payload).update();
         } catch (GeneralSecurityException error) {
             throw unavailable();
         }
@@ -53,13 +56,17 @@ public class AiModelCredentials {
         String stored = jdbc.sql("SELECT encrypted_key FROM dlc_ai_pending_credential WHERE tenant_id = :tenant AND connection_id = :id")
                 .param("tenant", tenant).param("id", connection).query(String.class).optional().orElse(null);
         if (stored == null) return null;
+        return unseal(tenant, connection, stored, "");
+    }
+
+    String unseal(long tenant, UUID connection, String stored, String domain) {
         try {
             var payload = ByteBuffer.wrap(Base64.getDecoder().decode(stored));
             byte[] nonce = new byte[NONCE_BYTES];
             payload.get(nonce);
             byte[] encrypted = new byte[payload.remaining()];
             payload.get(encrypted);
-            byte[] key = cipher(Cipher.DECRYPT_MODE, tenant, connection, nonce).doFinal(encrypted);
+            byte[] key = cipher(Cipher.DECRYPT_MODE, tenant, connection, nonce, domain).doFinal(encrypted);
             return new String(key, StandardCharsets.UTF_8);
         } catch (GeneralSecurityException | IllegalArgumentException | java.nio.BufferUnderflowException error) {
             throw unavailable();
@@ -72,11 +79,11 @@ public class AiModelCredentials {
                 .param("tenant", tenant).param("id", connection).update();
     }
 
-    private Cipher cipher(int mode, long tenant, UUID connection, byte[] nonce) throws GeneralSecurityException {
+    private Cipher cipher(int mode, long tenant, UUID connection, byte[] nonce, String domain) throws GeneralSecurityException {
         if (encryptionKey == null) throw unavailable();
         var cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(mode, encryptionKey, new GCMParameterSpec(128, nonce));
-        cipher.updateAAD((tenant + ":" + connection).getBytes(StandardCharsets.UTF_8));
+        cipher.updateAAD((domain + tenant + ":" + connection).getBytes(StandardCharsets.UTF_8));
         return cipher;
     }
 

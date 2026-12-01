@@ -126,6 +126,8 @@ node dev/verify-office.mjs --operations
 node dev/verify-design-references.mjs
 ```
 
+售前验收可加 `--large-pptx` 验证超过 100 MB 的模板发布。设置 `DLC_TEST_PPTX` 为本机大型 `.pptx` 的完整路径，还会在浏览器上传该模板并用它生成、下载售前方案。该验收使用隔离库和合成模型。
+
 验收模型离线录入、同步及密钥更新时，先停止其他测试网关，再在已配置 `DLC_AI_GATEWAY_ADMIN_KEY` 的隔离实例上运行 `node dev/verify-models.mjs`。脚本自行启动并关闭测试网关，使用的均为合成模型和密钥。
 
 Windows 原生网关启动后，运行 `node dev/verify-native-gateway.mjs` 验证真实 LiteLLM 的模型注册、业务请求转发和 Token 回传。脚本只连接本机，使用一条独立的合成模型记录，并在结束时清理。

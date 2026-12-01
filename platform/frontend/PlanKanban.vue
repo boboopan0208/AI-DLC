@@ -6,13 +6,22 @@
         <h3>{{ status }}</h3><el-tag :type="statusType(status)" size="small">{{ columns[status].length }}</el-tag>
       </div>
       <div v-if="!columns[status].length" class="plan-column-empty">暂无任务</div>
-      <button v-for="task in columns[status]" :key="task.id" type="button" class="plan-kanban-card" :draggable="movable(task)"
-        :aria-label="'看板任务 ' + task.name" @click="emit('detail', task)" @dragstart="begin($event, task)" @dragend="clear">
-        <strong>{{ task.name }}</strong>
-        <small>{{ taskAssignees(task) }}</small>
-        <small>{{ doc.mode === 'agile' ? agileGroup(doc, task) : task.milestone }}<template v-if="task.end"> · {{ task.end }}</template></small>
-        <small v-if="hours[task.id]">{{ hours[task.id] }} 小时实际投入</small>
-      </button>
+      <article v-for="task in columns[status]" :key="task.id" class="plan-kanban-card" :draggable="movable(task)"
+        @dragstart="begin($event, task)" @dragend="clear">
+        <button type="button" class="kanban-task-link" :aria-label="'看板任务 ' + task.name" @click="emit('detail', task)"
+          :draggable="movable(task)" @dragstart.stop="begin($event, task)">
+          <strong>{{ task.name }}</strong>
+          <small>{{ taskAssignees(task) }}</small>
+          <small>{{ doc.mode === 'agile' ? agileGroup(doc, task) : task.milestone }}<template v-if="task.end"> · {{ task.end }}</template></small>
+          <small v-if="hours[task.id]">{{ hours[task.id] }} 小时实际投入</small>
+        </button>
+        <el-dropdown v-if="movable(task)" trigger="click" @command="value => emit('move', task, value)">
+          <el-button link type="primary" :aria-label="'更新状态 ' + task.name">更新状态</el-button>
+          <template #dropdown><el-dropdown-menu>
+            <el-dropdown-item v-for="value in planStates" :key="value" :command="value" :disabled="value === status">{{ value }}</el-dropdown-item>
+          </el-dropdown-menu></template>
+        </el-dropdown>
+      </article>
     </section>
   </div>
 </template>
@@ -66,4 +75,5 @@ function drop(event: DragEvent, status: TaskState) {
 .plan-kanban-card[draggable=true] { cursor: grab; }
 .plan-kanban-card:hover { border-color: var(--el-color-primary-light-5); }
 .plan-kanban-card small { color: var(--el-text-color-secondary); }
+.kanban-task-link { display: grid; gap: 5px; background: none; border: none; padding: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; min-width: 0; overflow-wrap: anywhere; }
 </style>

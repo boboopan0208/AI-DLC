@@ -85,7 +85,7 @@ const previewNumber = ref(0)
 const content = ref<Record<string, string>>({})
 const labels = { queued: '排队中', running: '生成中', succeeded: '已生成', failed: '失败' }
 const rows = computed<Row[]>(() => props.legacy
-  ? [...versions.value, { id: 'legacy', artifactId: props.artifact, status: 'succeeded', number: 1,
+  ? [...versions.value, { id: 'legacy', kind: props.kind, artifactId: props.artifact, status: 'succeeded', number: 1,
     legacy: true, cloud: false, feedback: '', createdAt: '', style: props.legacyStyle }] : versions.value)
 let requested = 0
 let previewRequested = 0

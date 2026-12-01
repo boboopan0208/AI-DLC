@@ -44,6 +44,8 @@
         </section>
         <div v-if="canEdit" class="dlc-actions">
           <el-button @click="openRegenerate(undefined, version.number)">基于此定稿再生成 PRD</el-button>
+          <DeliveryWizard :key="current.id + ':' + version.number" :project="project"
+            :source="{ id: current.id, number: version.number, title: current.title }" />
           <el-button :icon="Monitor" @click="followUp('prototypes')">从此版本生成原型</el-button>
           <el-button v-if="!view.workspace.plan" :icon="Calendar" @click="followUp('plan')">从此版本生成计划</el-button>
         </div>
@@ -135,9 +137,10 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import GenerationOptions from './GenerationOptions.vue'
 import ArtifactVersions from './ArtifactVersions.vue'
+import DeliveryWizard from './DeliveryWizard.vue'
 import ArtifactTrace from './ArtifactTrace.vue'
 import ModelPicker from './ModelPicker.vue'
-import { confirmCloudUsage, generationRequest, generationOptions, mockChoice, polishSection, requirementOptions as options } from './ai'
+import { confirmCloudUsage, generationRequest, generationOptions, mockChoice, numberTokens, polishSection, requirementOptions as options } from './ai'
 import type { GenerationOptions as Options, ModelChoice, ModelSelection } from './ai'
 import { download } from './docx'
 import { downloadAttachment, sections, sourceKey, upload } from './workspace'
@@ -194,7 +197,6 @@ const polishResult = ref<{ text: string; model: string }>()
 let polishSession = 0
 const polishStale = computed(() => !canEdit.value || !!version.value || current.value?.id !== polishTarget.value
   || current.value.draft !== polishDraft.value || editor[polishKey.value] !== polishSource.value)
-const numberTokens = (text: string) => (text.match(/[A-Za-z]*[-_]?\d+(?:[.,-]\d+)*%?/g) ?? []).sort().join('|')
 const polishChangedFacts = computed(() => !!polishResult.value && numberTokens(polishSource.value) !== numberTokens(polishResult.value.text))
 const file = ref<File>()
 const uploaded = ref<Attachment>()

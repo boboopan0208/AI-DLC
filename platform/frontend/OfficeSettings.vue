@@ -2,7 +2,10 @@
   <section class="dlc-stack dlc-office-settings">
     <header class="dlc-card-heading">
       <div><h2>Office 文件版式</h2><p>发布新的 Word、PPT 或 Excel 版式版本，供业务表单选择。</p></div>
-      <el-button type="primary" @click="editLayout()">上传版式</el-button>
+      <div class="dlc-actions">
+        <el-button @click="editLayout({ ...emptyLayout(), purpose: 'proposal', format: 'pptx' })">上传售前 PPT 模板</el-button>
+        <el-button type="primary" @click="editLayout()">上传版式</el-button>
+      </div>
     </header>
     <el-table :data="options.layouts">
       <el-table-column prop="name" label="名称" />
@@ -35,12 +38,17 @@
           <el-option v-for="format in officeFormats[layout.purpose]" :key="format" :label="officeNames[format]" :value="format" />
         </el-select></el-form-item>
       </div>
-      <el-form-item label="模板文件" required>
+      <el-form-item label="模板文件" required :error="fileError">
         <input :key="fileKey" type="file" :accept="'.' + layout.format" aria-label="Office 模板文件" @change="file = ($event.target as HTMLInputElement).files?.[0]" />
         <p class="dlc-muted">{{ layout.format === 'docx' ? 'Word 沿用模板样式，报告正文追加至模板末尾。'
-          : layout.format === 'pptx' ? 'PPT 沿用母版与主题，替换示例幻灯片。' : 'Excel 保留原工作表，新增「报价明细」表。' }}</p>
+          : layout.format === 'pptx' ? 'PPT 沿用母版与主题，替换示例幻灯片。' : 'Excel 保留原工作表，新增「报价明细」表。' }}
+          <template v-if="sizeLimit">单文件上限 {{ sizeLimit / 1024 / 1024 }} MB。</template></p>
       </el-form-item>
-      <el-button type="primary" native-type="submit" :loading="saving" :disabled="!file || !layout.name.trim()">发布版式</el-button>
+      <el-form-item v-if="layout.format === 'pptx'" label="PPT 样板页映射">
+        <el-input v-model="mapping" type="textarea" :rows="5" aria-label="PPT 样板页映射" maxlength="5000" :placeholder="mappingExample" />
+        <p class="dlc-muted">留空时沿用母版和主题。若要复用整页，请在 PowerPoint 选择窗格为标题和正文命名，再填写封面与摘要页的映射。</p>
+      </el-form-item>
+      <el-button type="primary" native-type="submit" :loading="saving" :disabled="!file || !!fileError || !layout.name.trim()">发布版式</el-button>
     </el-form>
   </el-dialog>
   <el-dialog v-model="priceOpen" title="报价目录条目" width="min(480px,94vw)">
@@ -65,14 +73,27 @@ const emptyLayout = (): OfficeLayout => ({ id: '', version: 0, purpose: 'quote',
 const layout = ref(emptyLayout())
 const price = ref<Price>({ code: '', name: '', unit: '', price: 0 })
 const file = ref<File>()
+const mapping = ref('')
+const mappingExample = JSON.stringify([
+  { layout: 'cover', slide: 1, title: 'dlc_title', body: 'dlc_body' },
+  { layout: 'summary', slide: 2, title: 'dlc_title', body: 'dlc_body' }
+], null, 2)
 const fileKey = ref(0)
 const existing = ref(false)
 const layoutOpen = ref(false)
 const priceOpen = ref(false)
 const saving = ref(false)
+const sizeLimit = computed(() => options.value.uploadLimits?.[layout.value.format])
+const fileError = computed(() => {
+  const selected = file.value
+  if (!selected) return ''
+  if (!selected.size || !selected.name.toLowerCase().endsWith('.' + layout.value.format)) return `请选择非空的 .${layout.value.format} 文件。`
+  if (sizeLimit.value && selected.size > sizeLimit.value) return `此版式文件最大支持 ${sizeLimit.value / 1024 / 1024} MB。`
+  return ''
+})
 
 async function load() { options.value = await loadOffice() }
-function clearFile() { file.value = undefined; fileKey.value++ }
+function clearFile() { file.value = undefined; mapping.value = ''; fileKey.value++ }
 function changeFormat() { layout.value.format = officeFormats[layout.value.purpose][0]; clearFile() }
 function editLayout(row?: OfficeLayout) { layout.value = row ? { ...row } : emptyLayout(); clearFile(); layoutOpen.value = true }
 function editPrice(row?: Price) {
@@ -81,14 +102,15 @@ function editPrice(row?: Price) {
   priceOpen.value = true
 }
 async function saveLayout() {
-  if (!file.value) return
+  if (!file.value || fileError.value || saving.value) return
   const data = new FormData()
   const { id, purpose, format, name } = layout.value
   for (const [key, value] of Object.entries({ id, purpose, format, name })) if (value) data.append(key, value)
   data.append('file', file.value)
+  if (format === 'pptx' && mapping.value.trim()) data.append('mapping', mapping.value.trim())
   saving.value = true
   try {
-    await request.post({ url: '/dlc/office/layouts', headersType: 'multipart/form-data', data })
+    await request.post({ url: '/dlc/office/layouts', headersType: 'multipart/form-data', data, timeout: 240000 })
     layoutOpen.value = false
     await load()
     ElMessage.success('版式已发布')

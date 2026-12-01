@@ -2,6 +2,8 @@ package cn.iocoder.yudao.module.dlc.service;
 
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
+import org.apache.poi.openxml4j.opc.OPCPackage;
+import org.apache.poi.openxml4j.opc.PackageAccess;
 import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.FillPatternType;
 import org.apache.poi.ss.usermodel.IndexedColors;
@@ -17,6 +19,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.file.Path;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -45,7 +48,7 @@ public final class OfficeOutput {
 
     static boolean supports(String purpose) { return !formats(purpose).isEmpty(); }
 
-    static Task prepare(String purpose, Input input, List<OfficeLibrary.Price> prices) {
+    static Task prepare(String purpose, Input input, List<OfficeLibrary.Price> prices, boolean linkedRequirement) {
         require(input != null && input.format() != null && formats(purpose).contains(input.format()), "请选择匹配的输出格式。");
         require(valid(input.title(), 120), "请填写文件标题。");
         require(input.notes() == null || input.notes().isBlank() || valid(input.notes(), 14000), "任务说明最多 14000 字。");
@@ -53,11 +56,16 @@ public final class OfficeOutput {
                 "最多选择 8 份项目素材。");
         if ("quote".equals(purpose)) {
             require(valid(input.client(), 120), "请填写报价客户。");
+            if (input.effort() != null) {
+                require(input.effort().size() <= 100 && input.effort().stream().allMatch(OfficeOutput::validEffort),
+                        "请核对工作包、角色、人数及每人投入天数。");
+            }
             var lines = priceLines(input, prices);
             return new Task(input, lines, Map.of());
         }
         if ("proposal".equals(purpose)) {
-            require(valid(input.client(), 120) && valid(input.notes(), 14000), "请填写客户、需求与商机信息。");
+            require(valid(input.client(), 120) && (linkedRequirement || valid(input.notes(), 14000)), "请填写客户及商机信息，或关联已定稿需求。");
+            require(text(input.outline()).length() <= 10000 && text(input.approach()).length() <= 10000, "方案大纲及核心思路分别最多 10000 字。");
             require(List.of(text(input.industry()), text(input.size()), text(input.competitors())).stream()
                     .allMatch(value -> value.length() <= 3000), "行业、企业规模或竞品资料过长。");
             return new Task(input, List.of(), Map.of());
@@ -74,14 +82,25 @@ public final class OfficeOutput {
         var lines = new ArrayList<Line>();
         for (var entry : input.quantities()) {
             require(entry != null && entry.code() != null && items.containsKey(entry.code()) && entry.quantity() != null
-                    && entry.quantity().scale() <= 4 && entry.quantity().signum() > 0 && entry.quantity().compareTo(BigDecimal.valueOf(10000000)) < 0,
-                    "报价明细缺少有效货号、单价或数量。请核对价格目录。");
+                    && validQuantity(entry.quantity()),
+                    "请选择价格目录中的货号并填写有效数量，数量最多一位小数。");
             var item = items.get(entry.code());
             var net = money(item.price().multiply(entry.quantity()).multiply(BigDecimal.ONE.subtract(input.discount().movePointLeft(2))));
             var tax = money(net.multiply(input.tax().movePointLeft(2)));
             lines.add(new Line(item.code(), item.name(), item.unit(), entry.quantity(), item.price(), net, tax, net.add(tax)));
         }
         return lines;
+    }
+
+    static boolean validQuantity(BigDecimal value) {
+        return value != null && value.signum() > 0 && value.stripTrailingZeros().scale() <= 1
+                && value.compareTo(BigDecimal.valueOf(10000000)) < 0;
+    }
+
+    private static boolean validEffort(Effort row) {
+        return row != null && valid(row.category(), 120) && valid(row.role(), 80) && row.people() != null
+                && row.people() > 0 && row.people() <= 10000 && validQuantity(row.daysPerPerson())
+                && validQuantity(row.personDays()) && text(row.basis()).length() <= 500;
     }
 
     static Map<String, String> metrics(Metrics metrics) {
@@ -113,7 +132,10 @@ public final class OfficeOutput {
                     如果任务含有 catalog 字段，请额外输出 suggestions 数组，每项含货号 code 和建议数量 quantity，
                     仅使用 catalog 中的货号，没有匹配时返回空数组。
                     """;
-            case "proposal" -> "覆盖客户目标、解决方案、实施路线、交付计划、相关案例和风险。把未验证的竞品信息列为待确认项。";
+            case "proposal" -> "沿用输入中的方案大纲和核心思路。覆盖客户目标、解决方案、实施路线、交付计划和风险。"
+                    + "每个章节是一个可独立呈现的要点，可提供 layout 字段（summary、comparison、roadmap、architecture、risks、metrics）。"
+                    + "对于对比、路线、架构及指标，每个步骤或项目单独一行，尽量控制为 2 至 6 行。"
+                    + "仅在已有授权资料支持时引用案例。把未验证的竞品信息列为待确认项。";
             default -> "覆盖服务总结、已完成工作、事件与变更、风险及改进建议。仅使用已给出的运营数据，缺失信息标为待补充。";
         };
         return task + "\n返回 {\"sections\":[{\"title\":\"章节标题\",\"text\":\"可编辑的分行正文\"}]}。"
@@ -130,20 +152,23 @@ public final class OfficeOutput {
             if (!node.path("title").isTextual() || !node.path("text").isTextual() || !valid(title, 100) || !valid(text, 2500)) {
                 throw new FileGeneration.OutputFailure("invalid-output");
             }
-            sections.add(new Section(title.strip(), text.strip()));
+            String layout = node.path("layout").asText("summary");
+            sections.add(new Section(title.strip(), text.strip(),
+                    Set.of("summary", "comparison", "roadmap", "architecture", "risks", "metrics").contains(layout) ? layout : "summary"));
         }
         return sections;
     }
 
     static JsonNode content(Task task, List<Section> sections) {
-        return JsonUtils.parseObject(JsonUtils.toJsonString(Map.of("sections", sections, "lines", task.lines(), "metrics", task.metrics())), JsonNode.class);
+        return JsonUtils.parseObject(JsonUtils.toJsonString(Map.of("sections", sections, "lines", task.lines(), "metrics", task.metrics(),
+                "effort", task.input().effort() == null ? List.of() : task.input().effort())), JsonNode.class);
     }
 
-    static void checkLayout(String format, byte[] layout) {
-        try (var input = new ByteArrayInputStream(layout); AutoCloseable file = switch (format) {
-            case "pptx" -> new XMLSlideShow(input);
-            case "xlsx" -> new XSSFWorkbook(input);
-            default -> new XWPFDocument(input);
+    static void checkLayout(String format, Path layout) {
+        try (var archive = OPCPackage.open(layout.toFile(), PackageAccess.READ); AutoCloseable file = switch (format) {
+            case "pptx" -> new XMLSlideShow(archive);
+            case "xlsx" -> new XSSFWorkbook(archive);
+            default -> new XWPFDocument(archive);
         }) {
             if (file instanceof XSSFWorkbook book && book.getSheet("报价明细") != null) {
                 throw new ServiceException(400, "版式中请保留「报价明细」工作表名称供系统写入。");
@@ -238,6 +263,24 @@ public final class OfficeOutput {
             sheet.createRow(row++).createCell(0).setCellValue(section.title());
             for (String line : section.text().split("\\R")) sheet.createRow(row++).createCell(0).setCellValue(line);
         }
+        if (input.effort() != null && !input.effort().isEmpty()) {
+            var workHeader = sheet.createRow(row++);
+            var workColumns = List.of("报价大类", "角色", "人数", "每人投入天数", "投入人天", "估算依据");
+            for (int i = 0; i < workColumns.size(); i++) {
+                var cell = workHeader.createCell(i);
+                cell.setCellValue(workColumns.get(i));
+                cell.setCellStyle(style);
+            }
+            for (var work : input.effort()) {
+                var entry = sheet.createRow(row++);
+                entry.createCell(0).setCellValue(work.category());
+                entry.createCell(1).setCellValue(work.role());
+                entry.createCell(2).setCellValue(work.people());
+                entry.createCell(3).setCellValue(work.daysPerPerson().doubleValue());
+                entry.createCell(4).setCellValue(work.personDays().doubleValue());
+                entry.createCell(5).setCellValue(text(work.basis()));
+            }
+        }
         var evaluator = book.getCreationHelper().createFormulaEvaluator();
         for (int index = 4; index <= 4 + task.lines().size(); index++) {
             for (int column = 5; column < 8; column++) evaluator.evaluateFormulaCell(sheet.getRow(index).getCell(column));
@@ -257,15 +300,14 @@ public final class OfficeOutput {
         var layout = deck.getSlideMasters().stream().findFirst().map(master -> master.getLayout(SlideLayout.TITLE_AND_CONTENT)).orElse(null);
         var slide = layout == null ? deck.createSlide() : deck.createSlide(layout);
         var size = deck.getPageSize();
-        var top = slide.getPlaceholder(0);
-        if (!(top instanceof XSLFTextShape)) {
+        var placeholders = slide.getPlaceholders();
+        if (placeholders.length == 0) {
             var box = slide.createTextBox();
             box.setAnchor(new Rectangle2D.Double(size.width * .08, size.height * .08, size.width * .84, size.height * .14));
             box.addNewTextParagraph().addNewTextRun().setFontSize(26.0);
             box.setText(title);
-        } else ((XSLFTextShape) top).setText(title);
-        var body = slide.getPlaceholder(1);
-        if (body instanceof XSLFTextShape placeholder) bodyText(placeholder, text);
+        } else placeholders[0].setText(title);
+        if (placeholders.length > 1) bodyText(placeholders[1], text);
         else {
             var box = slide.createTextBox();
             box.setAnchor(new Rectangle2D.Double(size.width * .08, size.height * .25, size.width * .84, size.height * .65));
@@ -285,10 +327,15 @@ public final class OfficeOutput {
 
     public record Input(String format, OfficeLibrary.Reference layout, String title, String client, String notes,
                         String industry, String size, String competitors, LocalDate from, LocalDate to,
-                        List<UUID> materials, List<Quantity> quantities, BigDecimal tax, BigDecimal discount, Metrics metrics) {}
+                        List<UUID> materials, List<Quantity> quantities, BigDecimal tax, BigDecimal discount, Metrics metrics,
+                        String outline, String approach, List<Effort> effort) {}
     public record Quantity(String code, BigDecimal quantity) {}
+    public record Role(String name, Integer people) {}
+    public record Effort(String category, String role, Integer people, BigDecimal daysPerPerson, String basis) {
+        public BigDecimal personDays() { return daysPerPerson.multiply(BigDecimal.valueOf(people)); }
+    }
     public record Metrics(Integer tickets, Integer withinSla, BigDecimal responseMinutes) {}
     public record Line(String code, String name, String unit, BigDecimal quantity, BigDecimal unitPrice, BigDecimal net, BigDecimal tax, BigDecimal total) {}
     public record Task(Input input, List<Line> lines, Map<String, String> metrics) {}
-    public record Section(String title, String text) {}
+    public record Section(String title, String text, String layout) {}
 }

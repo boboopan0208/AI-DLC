@@ -44,3 +44,15 @@ test('reports a gateway outage and empty provider responses without exposing err
   } });
   assert.equal(result.models[0].status, 'EMPTY_MODEL_OUTPUT');
 });
+
+test('disables thinking for the official DeepSeek startup probe', async () => {
+  const result = await checkModels({ ...settings, models: [model('deepseek', { deepSeek: true }), model('generic')],
+    fetcher: async (url, options) => {
+      if (url.pathname === '/model/info') return reply({ data: [{ model_name: 'dlc-1-deepseek' }, { model_name: 'dlc-1-generic' }] });
+      const payload = JSON.parse(options.body);
+      assert.equal(payload.extra_body?.thinking?.type === 'disabled', payload.model === 'dlc-1-deepseek');
+      return reply({ choices: [{ message: { content: 'OK' } }] });
+    }
+  });
+  assert.deepEqual(result.models, [{ name: 'deepseek', status: 'OK' }, { name: 'generic', status: 'OK' }]);
+});

@@ -8,6 +8,7 @@ const transientFailures = new Map();
 export function fixtureAnswer(input, model, embedding) {
   if (model.startsWith('kimi-unknown-')) return [404, { error: { message: 'fixture-private-kimi-detail', code: 'model_not_found' } }];
   if (model === 'fixture-failure') return [503, { error: { message: 'Fixture temporary failure', type: 'server_error' } }];
+  if (model.startsWith('fixture-office-failure-')) return [500, { error: { message: 'Fixture proposal failure', type: 'server_error' } }];
   if (model.startsWith('fixture-upstream-context-')) {
     return [400, { error: { code: 'context_length_exceeded', message: 'fixture-private-error-text' } }];
   }
@@ -50,7 +51,7 @@ export function fixtureAnswer(input, model, embedding) {
   if (model === 'kimi-k3.1-pro' && input.messages[1].content === 'DLC connection test' && input.reasoning_effort !== 'low') {
     return [400, { error: { message: 'Expected a low-effort Kimi probe' } }];
   }
-  if (instruction.includes('你负责润色需求文档的一个区块')) {
+  if (/你负责润色(?:需求文档|售前方案)的一个区块/.test(instruction)) {
     const context = JSON.parse(input.messages[1].content);
     if (Object.keys(context).sort().join(',') !== 'section,text' || typeof context.text !== 'string') return [400, {}];
     return [200, { choices: [{ finish_reason: 'stop', message: { content: `润色建议：${context.text}` } }],
@@ -64,7 +65,12 @@ export function fixtureAnswer(input, model, embedding) {
   const fileContext = instruction.includes('输出必须是可解析的 JSON') ? JSON.parse(typeof userContent === 'string' ? userContent : userContent[0].text) : {};
   const recovery = instruction.includes('上次未收到完整 JSON');
   const revised = Boolean(fileContext.previousVersion && fileContext.revisionNotes);
-  const content = instruction.includes('你正在进行项目计划补问') ? {
+  const content = instruction.includes('拆分可报价的工作包') ? {
+    effort: Object.keys(JSON.parse(fileContext.task).roles).map(role => ({
+      category: '采购管理', role, daysPerPerson: 2.5,
+      basis: JSON.parse(fileContext.task).requirement.fields.goal
+    }))
+  } : instruction.includes('你正在进行项目计划补问') ? {
     questions: ['哪一天进行交付验收？', '是否有跨团队依赖？']
   } : instruction.includes('你正在生成项目计划草案') ? projectPlan(fileContext.task)
     : instruction.includes('包含 1 至 16 个章节') ? {
@@ -93,6 +99,12 @@ export function fixtureAnswer(input, model, embedding) {
   };
   if (instruction.includes('字段 goal、scope、roles') && fileContext.task?.includes('附件末尾验收规则')) {
     content.acceptance += '已纳入附件末尾验收规则。';
+  }
+  if (content.sections && fileContext.task?.startsWith('{')) {
+    const task = JSON.parse(fileContext.task);
+    if (task.finalRequirement) content.sections[0].text += ' ' + task.finalRequirement.fields.goal;
+    if (task.document?.outline) content.sections[0].text += ' ' + task.document.outline;
+    if (task.document?.approach) content.sections[0].text += ' ' + task.document.approach;
   }
   if (content.screens) {
     const entry = content.screens[0];

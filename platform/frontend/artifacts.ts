@@ -7,6 +7,7 @@ import type { PrototypeStyle } from './prototypeStyle'
 export type ArtifactKind = 'requirement' | 'prototype' | 'quote' | 'proposal' | 'operations'
 export interface ArtifactRevision {
   id: string
+  kind: ArtifactKind
   artifactId: string
   baseId?: string
   feedback: string
@@ -22,6 +23,8 @@ export interface ArtifactRevision {
   basePublished?: number
   format?: string
   title?: string
+  source?: string
+  sourceVersion?: number
 }
 
 export const prdSections = [
@@ -34,6 +37,8 @@ const url = artifactVersions
 export const versionsOf = (project: number, kind: ArtifactKind, artifact?: string) =>
   request.get<ArtifactRevision[]>({ url: url(project), params: { kind, artifact } })
 export const enqueue = (project: number, data: object) => request.post<ArtifactRevision>({ url: url(project), data })
+export const enqueueDelivery = (project: number, data: object[]) =>
+  request.post<ArtifactRevision[]>({ url: url(project) + '/delivery', data })
 export const enqueuePrototypePair = (project: number, data: object[]) =>
   request.post<ArtifactRevision[]>({ url: `${url(project)}/prototype-pair`, data })
 export const retryArtifact = (project: number, id: string, allowCloud: boolean) =>

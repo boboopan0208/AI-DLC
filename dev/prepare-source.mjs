@@ -73,7 +73,8 @@ function prepare(name) {
     writeFileSync(path.join(target, "docx.js"), docx + "\nexport const download = globalThis.DlcExport.download;\n");
     const staticRouter = "src/router/modules/remaining.ts";
     const routes = replaceOnce(show("show", `HEAD:${staticRouter}`),
-      "const remainingRouter: AppRouteRecordRaw[] = [", `import dlcRoutes, { adminRoute, knowledgeRoute, salesRoute, operationsRoute } from '@/views/dlc/routes'\n\nconst remainingRouter: AppRouteRecordRaw[] = [\n  dlcRoutes,\n  knowledgeRoute,\n  salesRoute,\n  operationsRoute,\n  adminRoute,`);
+      "const remainingRouter: AppRouteRecordRaw[] = [", `const remainingRouter: AppRouteRecordRaw[] = [
+  { path: '/dlc/knowledge', name: 'DlcLegacyKnowledge', redirect: to => ({ path: '/dlc-knowledge/library', query: to.query }), meta: { hidden: true } },`);
     writeFileSync(path.join(checkout, staticRouter), replaceOnce(routes, "component: () => import('@/views/Home/Index.vue')",
       "component: () => import('@/views/dlc/Dashboard.vue')"));
     const overlay = (file, edits) => {
@@ -86,7 +87,13 @@ import { adminRoles, brand, orderNavigation } from '@/views/dlc/brand'
 import { useUserStore } from './user'`],
       ["      return this.routers", `      const roles = useUserStore().getRoles || []
       const visible = this.routers.filter(route => route.name !== 'DlcAdminRoot' || roles.some(role => adminRoles.includes(role)))
-      return orderNavigation(visible, brand.value)`]
+      return orderNavigation(visible, brand.value)`],
+      ["        const routerMap: AppRouteRecordRaw[] = generateRoute(res)", `        const routerMap: AppRouteRecordRaw[] = generateRoute(res)
+          .filter(route => !['DlcWorkspace','DlcKnowledgeRoot','DlcSalesRoot','DlcOperationsRoot','DlcAdminRoot'].includes(String(route.name)) || route.children?.length)
+          .filter(route => route.name !== 'DlcAdminRoot' || useUserStore().getRoles.some(role => adminRoles.includes(role)))`]
+    ]);
+    overlay("src/utils/routerHelper.ts", [
+      ['  if (children[0].children) return getRedirect(path, children[0].children)', '  if (children[0].children?.length) return getRedirect(path, children[0].children)\n  return path']
     ]);
     overlay("src/App.vue", [
       ["import { isDark } from '@/utils/is'", `import { isDark } from '@/utils/is'
@@ -100,6 +107,7 @@ const KnowledgeAssistant = defineAsyncComponent(() => import('@/views/dlc/Knowle
 const dlcAssistantKey = ref('')
 watch([() => dlcRoute.fullPath, () => dlcUser.getUser.id], () => {
   dlcAssistantKey.value = dlcRoute.path !== '/login' && getAccessToken() && dlcUser.getUser.id
+    && (dlcUser.getPermissions.has('dlc:knowledge') || dlcUser.getPermissions.has('*:*:*') || dlcUser.getRoles.includes('super_admin'))
     ? [getVisitTenantId() || getTenantId(), dlcUser.getUser.id].join(':') : ''
 }, { immediate: true })
 watch(() => dlcRoute.path === '/login', login => {

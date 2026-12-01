@@ -12,8 +12,8 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
@@ -32,14 +32,17 @@ public class OfficeController {
 
     @GetMapping
     @PreAuthorize("isAuthenticated()")
-    public CommonResult<Options> options() { return success(new Options(library.layouts(tenant()), library.prices(tenant()))); }
+    public CommonResult<Options> options() {
+        return success(new Options(library.layouts(tenant()), library.prices(tenant()), library.uploadLimits()));
+    }
 
     @PostMapping(value = "/layouts", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize(ADMIN)
     @ApiAccessLog(requestEnable = false)
     public CommonResult<OfficeLibrary.Layout> layout(@RequestParam(required = false) UUID id, @RequestParam String purpose,
-            @RequestParam String format, @RequestParam String name, @RequestPart MultipartFile file) throws IOException {
-        return success(library.saveLayout(tenant(), id, purpose, format, name, file));
+            @RequestParam String format, @RequestParam String name, @RequestParam(required = false) String mapping,
+            @RequestPart MultipartFile file) {
+        return success(library.saveLayout(tenant(), id, purpose, format, name, mapping, file));
     }
 
     @PostMapping("/prices")
@@ -56,6 +59,14 @@ public class OfficeController {
         return success(generation.recommendQuote(tenant(), SecurityFrameworkUtils.getLoginUserId(), project, request, library.prices(tenant())));
     }
 
+    @PostMapping("/projects/{project}/quote-estimate")
+    @PreAuthorize("isAuthenticated()")
+    @ApiAccessLog(requestEnable = false)
+    public CommonResult<List<OfficeOutput.Effort>> estimate(@PathVariable long project, @RequestBody QuoteEstimate request) {
+        return success(generation.estimateQuote(tenant(), SecurityFrameworkUtils.getLoginUserId(), project, request.generation(), request.roles()));
+    }
+
     private static long tenant() { return TenantContextHolder.getRequiredTenantId(); }
-    public record Options(List<OfficeLibrary.Layout> layouts, List<OfficeLibrary.Price> prices) {}
+    public record QuoteEstimate(AiGeneration.Request generation, List<OfficeOutput.Role> roles) {}
+    public record Options(List<OfficeLibrary.Layout> layouts, List<OfficeLibrary.Price> prices, Map<String, Integer> uploadLimits) {}
 }

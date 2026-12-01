@@ -20,6 +20,11 @@
             <el-option v-for="(label, key) in planPriorities" :key="key" :label="label" :value="key" />
           </el-select>
         </el-form-item>
+        <el-form-item label="初始状态">
+          <el-select v-model="edit.initialStatus" aria-label="初始状态">
+            <el-option v-for="value in planStates" :key="value" :value="value" :label="value" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="预估工时（小时）"><el-input-number v-model="edit.estimatedHours" aria-label="预估工时"
           :min="0" :max="100000" :step="0.01" :precision="2" /></el-form-item>
       </div>
@@ -59,6 +64,7 @@
           <dd>{{ doc.mode === 'agile' ? agileGroup(doc, task) : task.phase + ' / ' + task.milestone }}</dd></div>
         <div><dt>预估工时</dt><dd>{{ task.estimatedHours == null ? '—' : task.estimatedHours + ' 小时' }}</dd></div>
         <div><dt>实际投入</dt><dd>{{ actualHours }} 小时</dd></div>
+        <div><dt>实际完成时间</dt><dd>{{ completedAt ? new Date(completedAt).toLocaleString('zh-CN') : '—' }}</dd></div>
         <div><dt>任务状态</dt><dd><el-tag :type="statusType(status)" size="small">{{ status }}</el-tag></dd></div>
         <div><dt>优先级</dt><dd>{{ planPriorities[task.priority] }}</dd></div>
         <div v-if="task.dependencies.length"><dt>前置任务</dt><dd>{{ task.dependencies.map(id => doc.tasks.find(row => row.id === id)?.name).filter(Boolean).join('、') }}</dd></div>
@@ -71,6 +77,14 @@
         </el-select>
         <el-button v-if="canEdit" @click="emit('edit', task)">编辑排期与责任人</el-button>
       </div>
+      <el-form v-if="canComplete && status === '已完成'" label-position="top" @submit.prevent="saveCompletion">
+        <el-form-item label="补录实际完成时间">
+          <div class="dlc-actions">
+            <el-input v-model="completion" type="datetime-local" aria-label="补录实际完成时间" class="completion-input" />
+            <el-button native-type="submit" :loading="busy" :disabled="!completion">保存完成时间</el-button>
+          </div>
+        </el-form-item>
+      </el-form>
       <div v-if="canHours" class="plan-task-log">
         <h3>登记实际工时</h3>
         <el-form label-position="top" @submit.prevent="submitHours">
@@ -95,6 +109,9 @@
         <el-table :data="timeline?.changes ?? []" empty-text="暂无状态变更">
           <el-table-column prop="author" label="操作人" min-width="82" />
           <el-table-column label="变更" min-width="128"><template #default="{ row }">{{ row.beforeStatus }} → {{ row.afterStatus }}</template></el-table-column>
+          <el-table-column label="记录的完成时间" min-width="135">
+            <template #default="{ row }">{{ row.completedAfter ? new Date(row.completedAfter).toLocaleString('zh-CN') : '—' }}</template>
+          </el-table-column>
           <el-table-column label="时间" min-width="130"><template #default="{ row }">{{ new Date(row.changedAt).toLocaleString('zh-CN') }}</template></el-table-column>
         </el-table>
       </div>
@@ -104,18 +121,24 @@
 
 <script setup lang="ts">
 import { agileGroup, copy, planPriorities, planStates, statusType, taskAssignees, today } from './projectPlan'
+import { ElMessage } from 'element-plus'
 import type { Member, PlanDocument, ScheduledTask, TaskState, Timeline } from './projectPlan'
 import { sourceKey, sourceLabel } from './workspace'
 
 const props = defineProps<{ open: boolean; task?: ScheduledTask; doc: PlanDocument; members: Member[];
   editing: boolean; canEdit: boolean; canStatus: boolean; canHours: boolean; status: TaskState;
-  actualHours: number; timeline?: Timeline; loading: boolean; busy: boolean }>()
+  actualHours: number; completedAt?: string; canComplete: boolean; timeline?: Timeline; loading: boolean; busy: boolean }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; edit: [task: ScheduledTask]; save: [task: ScheduledTask];
-  remove: [id: string]; status: [value: TaskState]; hours: [value: { workDate: string; hours: number; note: string }] }>()
+  remove: [id: string]; status: [value: TaskState]; completion: [value: string]; hours: [value: { workDate: string; hours: number; note: string }] }>()
 const edit = ref<ScheduledTask>()
 const date = ref(today())
 const hours = ref<number>()
 const note = ref('')
+const completion = ref('')
+watch(() => [props.open, props.task?.id, props.completedAt], () => {
+  const stamp = props.completedAt ? new Date(props.completedAt) : undefined
+  completion.value = stamp ? new Date(stamp.getTime() - stamp.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''
+}, { immediate: true })
 const existing = computed(() => props.doc.tasks.some(item => item.id === edit.value?.id))
 const choices = computed(() => {
   const result = props.members.map(item => ({ id: item.id, name: item.name, label: item.name + ' · ' + item.username }))
@@ -144,6 +167,7 @@ const validTask = computed(() => {
 watch(() => [props.open, props.task?.id, props.editing], () => {
   if (!props.open) return
   edit.value = props.task ? copy(props.task) : undefined
+  if (edit.value) edit.value.initialStatus ??= '待开始'
   date.value = today()
   hours.value = undefined
   note.value = ''
@@ -166,6 +190,14 @@ function submitHours() {
   if (!hours.value || props.busy || !date.value || date.value > today()) return
   emit('hours', { workDate: date.value, hours: hours.value, note: note.value })
 }
+function saveCompletion() {
+  const stamp = new Date(completion.value)
+  if (!Number.isFinite(stamp.getTime()) || stamp.getTime() > Date.now()) {
+    ElMessage.warning('实际完成时间不能晚于当前时间。')
+    return
+  }
+  emit('completion', stamp.toISOString())
+}
 </script>
 
 <style scoped>
@@ -173,5 +205,6 @@ function submitHours() {
 .plan-task-summary dt { color: var(--el-text-color-secondary); font-size: 12px; }
 .plan-task-summary dd { margin: 3px 0 0; }
 .plan-task-log { padding: 12px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; }
+.completion-input { width: 230px; }
 h3 { margin: 0 0 6px; font-size: 14px; }
 </style>

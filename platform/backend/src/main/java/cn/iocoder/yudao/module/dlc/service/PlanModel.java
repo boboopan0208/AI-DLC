@@ -113,8 +113,10 @@ public final class PlanModel {
         require(!requires.contains(null) && sourceKeys.containsAll(requires) && new HashSet<>(requires).size() == requires.size(), "请选择本计划关联的需求版本。");
         String priority = input.priority() == null ? "normal" : input.priority();
         require(PRIORITIES.contains(priority), "任务优先级无效。");
+        String initialStatus = input.initialStatus() == null ? TODO : input.initialStatus();
+        require(STATUSES.contains(initialStatus), "任务初始状态无效。");
         return new Task(input.id(), input.name().strip(), phase, milestone, input.iteration(), priority, input.start(), input.end(),
-                hours(input.estimatedHours()), assignments, lead, depends, requires, prior == null ? null : prior.legacyOwner());
+                hours(input.estimatedHours()), assignments, lead, depends, requires, prior == null ? null : prior.legacyOwner(), initialStatus);
     }
 
     static List<Issue> issues(Document plan, List<WorkspaceRepository.PlanMember> participants) {
@@ -196,7 +198,7 @@ public final class PlanModel {
     public record Iteration(UUID id, String name, LocalDate start, LocalDate end, BigDecimal capacity) {}
     public record Task(UUID id, String name, String phase, String milestone, UUID iteration, String priority,
                        LocalDate start, LocalDate end, BigDecimal estimatedHours, List<Assigned> assignees, Long lead,
-                       List<UUID> dependencies, List<String> requirements, String legacyOwner) {}
+                       List<UUID> dependencies, List<String> requirements, String legacyOwner, String initialStatus) {}
     public record Document(String mode, String goal, LocalDate start, LocalDate deadline, List<WorkspaceService.Source> sources,
                            List<Iteration> iterations, List<Task> tasks) {}
     public record Issue(String severity, UUID task, String message) {}

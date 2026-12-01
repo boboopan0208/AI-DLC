@@ -1,4 +1,9 @@
 import request from '@/config/axios'
+import { useUserStore } from '@/store/modules/user'
+import { getTenantId, getVisitTenantId } from '@/utils/auth'
+import { computed, watch } from 'vue'
+import type { Ref } from 'vue'
+import { useRoute } from 'vue-router'
 import type { PrototypeStyle } from './prototypeStyle'
 
 export interface Project {
@@ -60,6 +65,19 @@ export interface WorkspaceProps {
 }
 
 export const endpoint = '/dlc/projects'
+export function useCurrentProject(projects: Ref<Project[]>) {
+  const route = useRoute()
+  const user = useUserStore()
+  const key = computed(() => `dlc-project:${getVisitTenantId() ?? getTenantId()}:${user.getUser.id}`)
+  const project = computed(() => {
+    const id = route.query.project ?? sessionStorage.getItem(key.value)
+    return projects.value.find(item => String(item.id) === id) ?? projects.value[0]
+  })
+  watch(project, value => {
+    if (value && user.getUser.id) sessionStorage.setItem(key.value, String(value.id))
+  }, { immediate: true })
+  return project
+}
 export const roleLabel: Record<Access, string> = { owner: '项目负责人', editor: '可编辑', viewer: '仅查看' }
 export const sourceKey = (source: Source) => `${source.id}:${source.number}`
 export const sourceLabel = (source: Source) => `${source.title} · v${source.number}.0`

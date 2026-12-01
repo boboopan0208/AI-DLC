@@ -9,6 +9,10 @@ dlc:
     library-id: ${DLC_WEKNORA_LIBRARY_ID:}
 
 spring:
+  servlet:
+    multipart:
+      max-file-size: -1
+      max-request-size: -1
   datasource:
     dynamic:
       primary: master

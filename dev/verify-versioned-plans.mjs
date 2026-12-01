@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { inflateRawSync } from 'node:zlib';
-import { authorize, call, json, login, openBrowser, signIn, tenantId } from './verify-client.mjs';
+import { authorize, call, json, login, openBrowser, signIn, tenantId, web } from './verify-client.mjs';
 
 assert.ok(process.env.DLC_VALIDATION, 'Use the isolated validation instance.');
 const tenant = await tenantId();
@@ -129,7 +129,8 @@ try {
   assert.equal((await request(url + '/versions/2/publish', {})).code, 409);
   const active = await ok(url + '/versions/2/publish', { expectedActive: 1 });
   assert.equal(active.activeVersion, 2);
-  assert.deepEqual(active.executions.find(item => item.taskId === task.id), { taskId: task.id, status: '阻塞', actualHours: 2.5 });
+  assert.deepEqual(active.executions.find(item => item.taskId === task.id),
+    { taskId: task.id, status: '阻塞', actualHours: 2.5, actualCompletedAt: null });
   const original = await ok(url + '?version=1', undefined, member);
   assert.equal(original.selected.document.tasks[0].name, task.name);
   assert.equal(original.selected.document.tasks[0].end, '2026-12-01');
@@ -176,7 +177,9 @@ try {
 
   browser = await openBrowser();
   const page = await browser.newPage({ acceptDownloads: true, viewport: { width: 1500, height: 1000 } });
-  await signIn(page, '/dlc/plan?project=' + id);
+  const planRoute = '/dlc/plan?project=' + id;
+  await signIn(page, planRoute);
+  if (page.url() !== web + planRoute) await page.goto(web + planRoute, { waitUntil: 'domcontentloaded' });
   page.setDefaultTimeout(30000);
   const gantt = page.getByRole('region', { name: '甘特图', exact: true });
   const bar = gantt.getByRole('button', { name: /甘特任务 更新后的采购验收/ });

@@ -112,7 +112,9 @@ public class ProjectPlanService {
         require(!target.document().tasks().isEmpty(), "请至少添加一项任务再发布。");
         require(PlanModel.issues(target.document(), members).stream().noneMatch(issue -> "error".equals(issue.severity())),
                 "请先解决计划中的循环依赖，再保存和发布。");
-        for (var task : target.document().tasks()) startExecution(project, task.id(), PlanModel.TODO);
+        for (var task : target.document().tasks()) {
+            startExecution(project, task.id(), task.initialStatus(), "已完成".equals(task.initialStatus()) ? OffsetDateTime.now(ZONE) : null);
+        }
         OffsetDateTime stamp = markPublished(project, version, actor.name(), OffsetDateTime.now(ZONE));
         projectView(project, target.document(), stamp);
         return state(project, user, actor, members, new Head(version), version);
@@ -133,17 +135,26 @@ public class ProjectPlanService {
         var duplicate = jdbc.sql("SELECT task_id FROM dlc_plan_status_event WHERE project_id=:project AND request_id=:request")
                 .param("project", project).param("request", command.requestId()).query(UUID.class).optional();
         if (duplicate.isPresent()) return state(project, user, actor, members, head, active.number());
-        var previous = jdbc.sql("SELECT status FROM dlc_plan_execution WHERE project_id=:project AND task_id=:task")
-                .param("project", project).param("task", taskId).query(String.class).single();
-        if (previous.equals(command.status())) return state(project, user, actor, members, head, active.number());
-        if (!previous.equals(command.expectedStatus())) throw conflict("任务状态已更新，请刷新后再修改。");
-        jdbc.sql("UPDATE dlc_plan_execution SET status=:status WHERE project_id=:project AND task_id=:task")
-                .param("status", command.status()).param("project", project).param("task", taskId).update();
+        var previous = jdbc.sql("SELECT status, actual_completed_at FROM dlc_plan_execution WHERE project_id=:project AND task_id=:task FOR UPDATE")
+                .param("project", project).param("task", taskId).query(TaskProgress.class).single();
+        if (!previous.status().equals(command.expectedStatus())) throw conflict("任务状态已更新，请刷新后再修改。");
+        boolean done = "已完成".equals(command.status());
+        var now = OffsetDateTime.now(ZONE);
+        require(command.actualCompletedAt() == null || (done && !command.actualCompletedAt().isAfter(now)),
+                "实际完成时间须在任务完成时填写，且不能晚于当前时间。");
+        var completed = done ? command.actualCompletedAt() : null;
+        if (done && completed == null) completed = previous.actualCompletedAt() == null ? now : previous.actualCompletedAt();
+        if (previous.status().equals(command.status()) && Objects.equals(previous.actualCompletedAt(), completed)) {
+            return state(project, user, actor, members, head, active.number());
+        }
+        jdbc.sql("UPDATE dlc_plan_execution SET status=:status, actual_completed_at=:completed WHERE project_id=:project AND task_id=:task")
+                .param("status", command.status()).param("completed", completed).param("project", project).param("task", taskId).update();
         jdbc.sql("""
-                INSERT INTO dlc_plan_status_event(project_id, task_id, request_id, before_status, after_status, author)
-                VALUES (:project, :task, :request, :previous, :status, :author)
-                """).param("project", project).param("task", taskId).param("request", command.requestId()).param("previous", previous)
-                .param("status", command.status()).param("author", actor.name()).update();
+                INSERT INTO dlc_plan_status_event(project_id, task_id, request_id, before_status, after_status, author, completed_before, completed_after)
+                VALUES (:project, :task, :request, :previous, :status, :author, :completedBefore, :completedAfter)
+                """).param("project", project).param("task", taskId).param("request", command.requestId()).param("previous", previous.status())
+                .param("status", command.status()).param("author", actor.name()).param("completedBefore", previous.actualCompletedAt())
+                .param("completedAfter", completed).update();
         projectView(project, active.document(), active.publishedAt());
         return state(project, user, actor, members, head, active.number());
     }
@@ -174,7 +185,7 @@ public class ProjectPlanService {
         existing(tenant, project, projects.planMembers(project));
         findTask(snapshot(project, version, actor), task);
         var changes = jdbc.sql("""
-                SELECT before_status, after_status, author, changed_at FROM dlc_plan_status_event
+                SELECT before_status, after_status, author, changed_at, completed_before, completed_after FROM dlc_plan_status_event
                 WHERE project_id=:project AND task_id=:task ORDER BY changed_at DESC, request_id DESC
                 """).param("project", project).param("task", task).query(StatusEvent.class).list();
         return new Timeline(changes, hours(project, List.of(task)));
@@ -204,8 +215,8 @@ public class ProjectPlanService {
             tasks.add(new PlanModel.Task(task.id(), task.name(), task.milestone(), task.milestone(), null, "normal",
                     LocalDate.parse(task.start()), LocalDate.parse(task.end()), null, assignments,
                     assignments.isEmpty() ? null : assignments.getFirst().id(), List.of(), sources.stream().map(PlanModel::key).toList(),
-                    assignments.isEmpty() ? task.owner() : null));
-            startExecution(project, task.id(), task.status());
+                    assignments.isEmpty() ? task.owner() : null, task.status()));
+            startExecution(project, task.id(), task.status(), null);
         }
         var base = new PlanModel.Document(PlanModel.WATERFALL, "历史项目计划", LocalDate.parse(previous.start()),
                 previous.deadline() == null ? tasks.stream().map(PlanModel.Task::end).max(LocalDate::compareTo)
@@ -289,17 +300,18 @@ public class ProjectPlanService {
         return date;
     }
 
-    private void startExecution(long project, UUID task, String status) {
-        jdbc.sql("INSERT INTO dlc_plan_execution (project_id, task_id, status) VALUES (:project,:task,:status) ON CONFLICT DO NOTHING")
-                .param("project", project).param("task", task).param("status", PlanModel.STATUSES.contains(status) ? status : PlanModel.TODO).update();
+    private void startExecution(long project, UUID task, String status, OffsetDateTime completedAt) {
+        jdbc.sql("INSERT INTO dlc_plan_execution (project_id, task_id, status, actual_completed_at) VALUES (:project,:task,:status,:completed) ON CONFLICT DO NOTHING")
+                .param("project", project).param("task", task).param("completed", completedAt)
+                .param("status", status != null && PlanModel.STATUSES.contains(status) ? status : PlanModel.TODO).update();
     }
 
     private List<Execution> executions(long project, PlanModel.Document plan) {
         if (plan.tasks().isEmpty()) return List.of();
         return jdbc.sql("""
-                SELECT e.task_id, e.status, COALESCE(sum(w.hours),0) AS actual_hours
+                SELECT e.task_id, e.status, COALESCE(sum(w.hours),0) AS actual_hours, e.actual_completed_at
                 FROM dlc_plan_execution e LEFT JOIN dlc_plan_work_log w ON w.project_id=e.project_id AND w.task_id=e.task_id
-                WHERE e.project_id=:project AND e.task_id IN (:ids) GROUP BY e.task_id, e.status
+                WHERE e.project_id=:project AND e.task_id IN (:ids) GROUP BY e.task_id, e.status, e.actual_completed_at
                 """).param("project", project).param("ids", plan.tasks().stream().map(PlanModel.Task::id).toList()).query(Execution.class).list();
     }
 
@@ -319,7 +331,7 @@ public class ProjectPlanService {
                 task.milestone().isBlank() ? "待办" : task.milestone(), task.assignees().isEmpty() ? task.legacyOwner()
                 : task.assignees().stream().map(PlanModel.Assigned::name).collect(Collectors.joining("、")),
                 task.start() == null ? null : task.start().toString(), task.end() == null ? null : task.end().toString(),
-                status.getOrDefault(task.id(), PlanModel.TODO))).toList();
+                status.getOrDefault(task.id(), task.initialStatus() == null ? PlanModel.TODO : task.initialStatus()))).toList();
         var projection = new WorkspaceService.Plan(source, plan.start().toString(), plan.deadline().toString(), tasks,
                 published == null ? null : published.atZoneSameInstant(ZONE).toLocalDate().toString());
         var existing = workspace.load(project);
@@ -339,7 +351,7 @@ public class ProjectPlanService {
 
     public record Save(UUID requestId, Integer expectedLatest, Integer basedOn, PlanModel.Document document, String note) {}
     public record Publish(Integer expectedActive) {}
-    public record Status(UUID requestId, Integer version, String expectedStatus, String status) {}
+    public record Status(UUID requestId, Integer version, String expectedStatus, String status, OffsetDateTime actualCompletedAt) {}
     public record LogHours(UUID requestId, Integer version, LocalDate workDate, BigDecimal hours, String note) {}
     public record State(String access, long actorId, Integer activeVersion, int latestVersion, List<VersionSummary> versions,
                         List<WorkspaceRepository.PlanMember> members, Snapshot selected, List<Execution> executions, List<PlanModel.Issue> issues) {}
@@ -349,8 +361,10 @@ public class ProjectPlanService {
     public record Provenance(UUID run, String model, UUID template, Integer templateVersion, Long routeRevision,
                              List<Evidence> documents, List<SkillHub.Stamp> skills) {}
     public record Evidence(UUID id, String title, String version, String location) {}
-    public record Execution(UUID taskId, String status, BigDecimal actualHours) {}
-    public record StatusEvent(String beforeStatus, String afterStatus, String author, OffsetDateTime changedAt) {}
+    public record Execution(UUID taskId, String status, BigDecimal actualHours, OffsetDateTime actualCompletedAt) {}
+    public record StatusEvent(String beforeStatus, String afterStatus, String author, OffsetDateTime changedAt,
+                              OffsetDateTime completedBefore, OffsetDateTime completedAfter) {}
+    private record TaskProgress(String status, OffsetDateTime actualCompletedAt) {}
     public record WorkLog(UUID taskId, long actorId, String author, LocalDate workDate, BigDecimal hours, String note, OffsetDateTime recordedAt) {}
     public record Timeline(List<StatusEvent> changes, List<WorkLog> hours) {}
     public record ExportData(Snapshot version, List<Execution> execution, List<WorkLog> work, OffsetDateTime exportedAt) {}

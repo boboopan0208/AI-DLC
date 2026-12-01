@@ -45,9 +45,10 @@ export function artifactInfo(project: number, kind: string, id: string, versionI
   return request.get<ArtifactInfo | null>({ url: `${ai}/projects/${project}/artifact`, params: { kind, id, versionId } })
 }
 
-export function polishSection(project: number, data: { requirement: string; section: string; text: string; model?: string; allowCloud: boolean }) {
+export function polishSection(project: number, data: { requirement?: string; purpose?: 'proposal'; section: string; text: string; model?: string; allowCloud: boolean }) {
   return request.post<{ text: string; model: string }>({ url: `${ai}/projects/${project}/polish`, timeout: 100000, data })
 }
+export const numberTokens = (text: string) => (text.match(/[A-Za-z]*[-_]?\d+(?:[.,-]\d+)*%?/g) ?? []).sort().join('|')
 
 export interface ModelSelection { model?: string; cloud: boolean }
 export interface GenerationChoice extends ModelSelection { template?: string; documents: string[]; skills: SkillRef[] }
@@ -71,9 +72,10 @@ export async function generationRequest(purpose: string, options: GenerationOpti
   if (!template) throw new Error('Template unavailable')
   const model = options?.models?.find(item => item.id === choice.model)
   const allowCloud = choice.model ? Boolean(model?.cloud) : choice.cloud
-  const source = purpose === 'requirement' ? '需求简述及本次上传素材的提取文本'
+  const source = ((purpose === 'quote' || purpose === 'proposal') && 'source' in inputs && inputs.source ? '所选定稿需求、' : '') +
+    (purpose === 'requirement' ? '需求简述及本次上传素材的提取文本'
     : purpose === 'quote' ? '采购需求、报价条目及用于匹配的目录名称和货号'
-    : ['proposal', 'operations'].includes(purpose) ? '任务信息及上传素材的提取文本' : '所选需求版本的内容'
+    : ['proposal', 'operations'].includes(purpose) ? '任务信息及上传素材的提取文本' : '所选需求版本的内容')
   const references = choice.documents.length ? '及参考资料的相关片段' : ''
   const revisionContent = revision ? (purpose === 'plan' ? '，以及现有计划和修改意见' : '，以及本次所选历史版本和修改意见') : ''
   const skillContent = choice.skills.length ? '，以及所选技能的规则和示例' : ''

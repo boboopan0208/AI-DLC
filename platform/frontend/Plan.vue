@@ -149,9 +149,11 @@
       <PlanTaskDetail v-model:open="taskOpen" :task="selectedTask" :doc="doc" :members="state.members"
         :editing="taskEditing" :can-edit="canEdit" :can-status="!!selectedTask && canMove(selectedTask)"
         :can-hours="!!selectedTask && live && assigned(selectedTask)" :status="statuses[selectedTask?.id ?? ''] ?? '待开始'"
-        :actual-hours="taskHours[selectedTask?.id ?? ''] ?? 0" :timeline="timeline" :loading="loadingTimeline" :busy="pending"
+        :actual-hours="taskHours[selectedTask?.id ?? ''] ?? 0" :completed-at="completedAt[selectedTask?.id ?? '']"
+        :can-complete="!!selectedTask && live && canMove(selectedTask)" :timeline="timeline" :loading="loadingTimeline" :busy="pending"
         @edit="openTaskEditor" @save="replaceTask" @remove="removeTask"
-        @status="value => selectedTask && setStatus(selectedTask, value)" @hours="logHours" />
+        @status="value => selectedTask && setStatus(selectedTask, value)"
+        @completion="value => selectedTask && setStatus(selectedTask, '已完成', value)" @hours="logHours" />
 
       <el-dialog v-model="compareOpen" :title="publishing ? '发布计划' : '版本对比'" width="min(850px, 94vw)">
         <div v-if="publishing" class="dlc-stack">
@@ -221,8 +223,13 @@ const blockers = computed(() => issues.value.some(issue => issue.severity === 'e
 const canSave = computed(() => Boolean(draft.value?.start && draft.value.deadline && draft.value.start <= draft.value.deadline
   && (draft.value.goal.trim() || draft.value.sources.length)
   && draft.value.iterations.every(item => item.name.trim() && item.start && item.end && item.start <= item.end)))
-const statuses = computed<Record<string, TaskState>>(() => Object.fromEntries(state.value?.executions.map(item => [item.taskId, item.status]) ?? []))
+const statuses = computed<Record<string, TaskState>>(() => {
+  const actual = live.value ? new Map(state.value?.executions.map(item => [item.taskId, item.status])) : new Map()
+  return Object.fromEntries(doc.value?.tasks.map(task => [task.id, actual.get(task.id) ?? task.initialStatus ?? '待开始']) ?? [])
+})
 const taskHours = computed<Record<string, number>>(() => Object.fromEntries(state.value?.executions.map(item => [item.taskId, item.actualHours]) ?? []))
+const completedAt = computed<Record<string, string | undefined>>(() =>
+  Object.fromEntries(state.value?.executions.map(item => [item.taskId, item.actualCompletedAt]) ?? []))
 const finished = computed(() => doc.value?.tasks.filter(item => statuses.value[item.id] === '已完成').length ?? 0)
 const progress = computed(() => doc.value?.tasks.length ? Math.round(finished.value / doc.value.tasks.length * 100) : 0)
 const totalHours = computed(() => Number((doc.value?.tasks.reduce((sum, task) => sum + (taskHours.value[task.id] ?? 0), 0) ?? 0).toFixed(2)))
@@ -254,7 +261,8 @@ const timeline = ref<Timeline>()
 const loadingTimeline = ref(false)
 let timelineRequest = 0
 const assigned = (task: ScheduledTask) => task.assignees.some(item => item.id === state.value?.actorId)
-const canMove = (task: ScheduledTask) => live.value && !pending.value && (canEdit.value || assigned(task))
+const canMove = (task: ScheduledTask) => !pending.value && (live.value ? canEdit.value || assigned(task)
+  : canEdit.value && (!!draft.value || !snapshot.value?.publishedAt))
 
 const compareOpen = ref(false)
 const publishing = ref(false)
@@ -450,12 +458,19 @@ function moveDates(task: ScheduledTask, start: string, end: string) {
   const affected = draft.value.tasks.filter(item => item.dependencies.includes(task.id) && item.start && item.start < end)
   if (affected.length) ElMessage.warning('需核对后续任务：' + affected.map(item => item.name).join('、'))
 }
-async function setStatus(task: ScheduledTask, status: TaskState) {
-  if (!canMove(task) || !snapshot.value || status === statuses.value[task.id]) return
+async function setStatus(task: ScheduledTask, status: TaskState, actualCompletedAt?: string) {
+  if (!canMove(task) || (!actualCompletedAt && status === statuses.value[task.id])) return
+  if (!live.value) {
+    beginDraft()
+    const entry = draft.value?.tasks.find(item => item.id === task.id)
+    if (entry) entry.initialStatus = status
+    return
+  }
+  if (!snapshot.value) return
   pending.value = true
   try {
     showState(await changeStatus(props.project.id, task.id, { version: snapshot.value.number, requestId: crypto.randomUUID(),
-      expectedStatus: statuses.value[task.id] ?? '待开始', status }))
+      expectedStatus: statuses.value[task.id] ?? '待开始', status, actualCompletedAt }))
     if (taskOpen.value) await loadTimeline(task)
     await props.refreshWorkspace()
   } catch { await load(snapshot.value.number) }

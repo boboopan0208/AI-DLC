@@ -16,7 +16,7 @@ export interface Sprint { id: string; name: string; start: string; end: string; 
 export interface ScheduledTask {
   id: string; name: string; phase: string; milestone: string; iteration?: string; priority: Priority
   start?: string; end?: string; estimatedHours?: number; assignees: Assignee[]; lead?: number
-  dependencies: string[]; requirements: string[]; legacyOwner?: string
+  dependencies: string[]; requirements: string[]; legacyOwner?: string; initialStatus?: TaskState
 }
 export interface PlanDocument {
   mode: PlanMode; goal: string; start: string; deadline: string; sources: Source[]; iterations: Sprint[]; tasks: ScheduledTask[]
@@ -30,7 +30,7 @@ export interface PlanSnapshot extends PlanVersion {
   provenance?: { run: string; model: string; templateVersion: number; routeRevision: number;
     documents: { id: string; title: string; version: string; location: string }[]; skills: (SkillRef & { name: string })[] }
 }
-export interface Execution { taskId: string; status: TaskState; actualHours: number }
+export interface Execution { taskId: string; status: TaskState; actualHours: number; actualCompletedAt?: string }
 export interface PlanIssue { severity: 'error' | 'warning'; task?: string; message: string }
 export interface PlanState {
   access: Access; actorId: number; activeVersion?: number; latestVersion: number; versions: PlanVersion[]
@@ -41,7 +41,10 @@ export interface PlanInput {
   constraints: string; sprintDays?: number; capacity?: number; answers: { question: string; answer: string }[]
 }
 export interface LogEntry { taskId: string; actorId: number; author: string; workDate: string; hours: number; note: string; recordedAt: string }
-export interface Timeline { changes: { beforeStatus: TaskState; afterStatus: TaskState; author: string; changedAt: string }[]; hours: LogEntry[] }
+export interface Timeline {
+  changes: { beforeStatus: TaskState; afterStatus: TaskState; author: string; changedAt: string; completedBefore?: string; completedAfter?: string }[]
+  hours: LogEntry[]
+}
 
 const url = (project: number) => endpoint + '/' + project + '/plan'
 export const getPlan = (project: number, version?: number) => request.get<PlanState>({ url: url(project), params: { version } })
@@ -106,6 +109,7 @@ export function comparePlans(before: PlanDocument | undefined, after: PlanDocume
       ...field('名称', previous.name, next.name),
       ...field('阶段／迭代', grouping(before, previous), grouping(after, next)),
       ...field('计划开始', previous.start, next.start),
+      ...field('初始状态', previous.initialStatus ?? '待开始', next.initialStatus ?? '待开始'),
       ...field('计划结束', previous.end, next.end),
       ...field('责任人', taskAssignees(previous), taskAssignees(next)),
       ...field('主负责人', previous.assignees.find(person => person.id === previous.lead)?.name,

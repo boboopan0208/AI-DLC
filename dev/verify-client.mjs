@@ -18,7 +18,7 @@ export async function call(route, options = {}) {
     method: options.method ?? (options.data || options.body ? 'POST' : 'GET'),
     headers,
     body: options.data ? JSON.stringify(options.data) : options.body,
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(options.timeout ?? 15000),
   });
 }
 

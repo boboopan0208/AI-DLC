@@ -169,7 +169,7 @@ public class PlanDraftService {
         var valid = sources.stream().map(PlanModel::key).collect(Collectors.toSet());
         return new PlanModel.Task(task.id(), task.name(), task.phase(), task.milestone(), task.iteration(), task.priority(),
                 task.start(), task.end(), task.estimatedHours(), task.assignees(), task.lead(), task.dependencies(),
-                task.requirements().stream().filter(valid::contains).toList(), task.legacyOwner());
+                task.requirements().stream().filter(valid::contains).toList(), task.legacyOwner(), task.initialStatus());
     }
 
     private static PlanModel.Document adapt(Context ctx, JsonNode root) {
@@ -233,7 +233,8 @@ public class PlanDraftService {
         String priority = raw.path("priority").asText("").toLowerCase(Locale.ROOT);
         return new PlanModel.Task(id, value(raw, "name", "待确认任务", 160), phase, milestone,
                 iteration == null ? null : iteration.id(), PlanModel.PRIORITIES.contains(priority) ? priority : "normal", begin, end,
-                numeric(raw.path("estimatedHours"), prior == null ? null : prior.estimatedHours()), assigned, lead, dependencies, requirements, null);
+                numeric(raw.path("estimatedHours"), prior == null ? null : prior.estimatedHours()), assigned, lead, dependencies, requirements, null,
+                prior == null ? PlanModel.TODO : prior.initialStatus());
     }
 
     private static UUID previous(JsonNode input, Map<UUID, PlanModel.Task> existing) {
@@ -249,7 +250,7 @@ public class PlanDraftService {
     private static PlanModel.Task simulatedTask(String name, String phase, String milestone, UUID sprint, LocalDate start, LocalDate end,
                                                 List<UUID> dependencies, List<WorkspaceService.Source> sources) {
         return new PlanModel.Task(UUID.randomUUID(), name, phase, milestone, sprint, "normal", start, end, null, List.of(), null,
-                dependencies, sources.stream().map(PlanModel::key).toList(), null);
+                dependencies, sources.stream().map(PlanModel::key).toList(), null, PlanModel.TODO);
     }
 
     private static PlanModel.Document document(Context ctx, List<PlanModel.Iteration> iterations, List<PlanModel.Task> tasks) {

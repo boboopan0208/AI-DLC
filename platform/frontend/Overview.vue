@@ -25,6 +25,17 @@
     </RouterLink>
   </section>
 
+  <section class="dlc-grid" aria-label="售前与运维交付物">
+    <div v-for="item in businessStats" :key="item.kind" class="dlc-card dlc-stat">
+      <RouterLink class="dlc-stat-label dlc-source-link" :to="businessLink(item.kind)">{{ businessNames[item.kind] }}</RouterLink>
+      <strong>{{ item.count ?? '—' }}</strong>
+      <RouterLink v-if="item.latest" class="dlc-source-link" :to="businessLink(item.kind, item.latest.id)">
+        {{ item.latest.title }}{{ item.latest.number ? ' · v' + item.latest.number : '' }} · {{ officeState(item.latest) }}
+      </RouterLink>
+      <span v-else class="dlc-muted">{{ item.count === 0 ? '暂无交付物' : '暂无交付数据' }}</span>
+    </div>
+  </section>
+
   <div class="dlc-overview-detail">
     <section class="dlc-card dlc-stack" aria-labelledby="dlc-deliverables">
       <header class="dlc-card-heading"><h2 id="dlc-deliverables">交付物</h2></header>
@@ -96,10 +107,31 @@
 import { Calendar, Document, FolderOpened, Monitor, User } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import Usage from './Usage.vue'
+import { versionsOf } from './artifacts'
+import type { ArtifactRevision } from './artifacts'
+import { businessNames, businessPaths, businessRouteNames, officeState } from './office'
+import type { BusinessKind } from './office'
 import { requirementLink, roleLabel, sourceLabel, taskProgress } from './workspace'
 import type { Access, WorkspaceProps } from './workspace'
 
 const props = defineProps<WorkspaceProps>()
+const router = useRouter()
+const kinds = (Object.keys(businessNames) as BusinessKind[]).filter(kind => router.hasRoute(businessRouteNames[kind]))
+const businessRevisions = ref<Partial<Record<BusinessKind, ArtifactRevision[]>>>({})
+const businessStats = computed(() => kinds.map(kind => {
+  const rows = businessRevisions.value[kind]
+  return { kind, count: rows && new Set(rows.filter(row => row.status === 'succeeded').map(row => row.artifactId)).size,
+    latest: rows?.find(row => row.status === 'succeeded') ?? rows?.[0] }
+}))
+const businessLink = (kind: BusinessKind, artifact?: string) => ({ path: businessPaths[kind], query: { project: props.project.id, artifact } })
+onMounted(async () => {
+  const project = props.project.id
+  const results = await Promise.allSettled(kinds.map(kind => versionsOf(project, kind)))
+  if (props.project.id !== project) return
+  results.forEach((result, index) => {
+    if (result.status === 'fulfilled') businessRevisions.value[kinds[index]] = result.value
+  })
+})
 const emit = defineEmits<{ shared: [] }>()
 const membersOpen = ref(false)
 const usageOpen = ref(false)

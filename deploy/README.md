@@ -36,3 +36,14 @@ docker compose --env-file deploy/.env -f deploy/compose.yaml down
 ## 部署验收
 
 GitHub Actions 使用全新数据卷构建 Linux 镜像，验证前端深链接、管理员登录、真实 LiteLLM 转发到合成模型、项目计划生成和 Excel 导出。测试使用 `compose.test.yaml` 启动合成模型。日常部署使用 `compose.yaml`。
+## 目录集成和交付服务
+
+部署后，管理员可从「系统管理 → 目录集成」维护 Active Directory 或 Microsoft Entra ID（原 Azure AD）连接。普通角色在「系统管理 → 角色管理 → 分配菜单」中选择一级目录和对应子页面，用户重新登录后取得更新的菜单。
+
+- **Active Directory** 将受信任的域控来源加入 `DLC_DIRECTORY_LDAP_ORIGINS`，例如 `ldaps://dc.example.com:636`，多项用逗号分开。通过部署环境的 Java 信任库安装域控证书签发链，重建或重启 API 服务。页面中填写 LDAPS 地址、搜索基准 DN 和该范围的只读绑定账户。
+- **Microsoft Entra ID** 注册单租户应用，授予 Microsoft Graph 应用权限 `User.Read.All`、`Organization.Read.All`，完成管理员同意。页面中填写租户 ID、应用客户端 ID 和客户端密钥，使用「测试连接」验证。
+- **同步规则** 公司作为当前租户的顶层部门，部门和岗位来自目录属性。AD 缺少部门字段时可沿搜索基准下的 OU 路径同步。账号按目录稳定标识绑定，重名的本地账户保持原样并计入冲突。目录明确停用的账号同步停用。本地账号权限仍由管理员分配，登录认证沿用平台当前配置。
+- **凭证与历史** 各连接的凭证由 `DLC_AI_CREDENTIAL_KEY` 加密。备份恢复时一并保管原有部署密钥。同步记录显示执行状态与数量，不回显密码或访问令牌。
+- **交付渲染** Compose 会构建和运行内部 `renderer` 服务，所需组件包及依赖锁文件在 `platform/render/`。迁移到隔离网络时，可在联网构建机上先构建并拉取 Compose 所需镜像，再用 `docker save` 和 `docker load` 转移镜像。数据库和网关存储应按各自的备份方案迁移，部署密钥通过目标环境安全注入。
+
+定稿后，从仓库根目录运行 `git archive --format=zip --output=AI-DLC-source.zip HEAD`，可将已提交的源码、组件包、数据库迁移和部署文件打成一个源码包。运行数据、仓库本地依赖缓存和部署凭证通过目标环境单独准备。

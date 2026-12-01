@@ -84,6 +84,12 @@ public class WorkspaceController {
         return success(artifacts.startPair(tenant(), user(), projectId, commands));
     }
 
+    @PostMapping("/artifact-versions/delivery")
+    @ApiAccessLog(requestEnable = false)
+    public CommonResult<List<ArtifactService.Revision>> startDelivery(@PathVariable long projectId, @RequestBody List<ArtifactService.Start> commands) {
+        return success(artifacts.startDelivery(tenant(), user(), projectId, commands));
+    }
+
     @PostMapping("/artifact-versions/{id}/retry")
     public CommonResult<ArtifactService.Revision> retry(@PathVariable long projectId, @PathVariable UUID id, @RequestParam(defaultValue = "false") boolean allowCloud) {
         return success(artifacts.retry(tenant(), user(), projectId, id, allowCloud));

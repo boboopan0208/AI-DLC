@@ -14,6 +14,7 @@ $databaseRuntime = Join-Path $local 'run'
 $runtime = if ($Validation) { Join-Path $databaseRuntime 'validation' } else { $databaseRuntime }
 $backend = Join-Path $local 'upstream/backend'
 $frontend = Join-Path $local 'upstream/frontend'
+$renderer = Join-Path $repo 'platform/render'
 $cache = Join-Path $local 'm2'
 $pgBin = Join-Path $local 'tools/Postgres/pgsql/bin'
 $pgData = Join-Path $local 'postgres-data'
@@ -21,6 +22,7 @@ $credentialFile = Join-Path $runtime 'login.json'
 $databaseFile = Join-Path $databaseRuntime 'database.json'
 $databaseName = if ($Validation) { 'ai_dlc_validation' } else { 'ai_dlc' }
 $ports = if ($Validation) { @{ database = 54329; cache = 46380; api = 48081; web = 3211; gateway = 49154 } } else { @{ database = 54329; cache = 46379; api = 48080; web = 3210; gateway = 49151 } }
+$ports.renderer = if ($Validation) { 49159 } else { 49158 }
 
 function Assert-Exit([string]$Operation) {
     if ($LASTEXITCODE -ne 0) { throw "$Operation failed (exit $LASTEXITCODE)." }
@@ -262,7 +264,7 @@ COMMIT;
 . (Join-Path $PSScriptRoot 'gateway/windows.ps1')
 
 function Stop-Local {
-    foreach ($name in @('web', 'api', 'gateway', 'cache')) {
+    foreach ($name in @('web', 'api', 'renderer', 'gateway', 'cache')) {
         $process = Get-OwnedProcess $name
         if ($process) {
             Stop-Process -InputObject $process
@@ -280,6 +282,13 @@ function Start-Api {
     New-Item -ItemType Directory -Path $runtime -Force | Out-Null
     $jar = Join-Path $backend 'yudao-server/target/yudao-server.jar'
     if (-not (Test-Path -LiteralPath $jar)) { throw 'Run Prepare and Build before starting the API.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $renderer 'node_modules/pptx-automizer'))) {
+        throw 'Run dev/local.ps1 Build to install the delivery renderer dependencies.'
+    }
+    Start-OwnedProcess 'renderer' (Get-Command node).Source @((Join-Path $renderer 'server.mjs')) $renderer @{
+        DLC_RENDER_PORT = $ports.renderer.ToString(); DLC_RENDER_BIND = '127.0.0.1'
+    }
+    Wait-Port 'renderer'
     $dbPassword = Initialize-Database
     $garnet = Find-Tool 'Garnet' 'GarnetServer.exe'
     $garnetArgs = @('--bind', '127.0.0.1', '--port', $ports.cache.ToString(), '--lua', '--memory', '128m', '--index', '16m')
@@ -302,6 +311,7 @@ function Start-Api {
     $apiEnvironment = @{
         DLC_DB_PASSWORD = $dbPassword; DLC_DATABASE_NAME = $databaseName; DLC_API_PORT = $ports.api.ToString(); DLC_CACHE_PORT = $ports.cache.ToString()
         DLC_AI_CREDENTIAL_KEY = $credentialKey
+        DLC_RENDER_URL = "http://127.0.0.1:$($ports.renderer)"
     }
     if (!$Validation -and !$env:DLC_AI_GATEWAY_URL -and !$env:DLC_AI_GATEWAY_ADMIN_KEY) {
         $settings = Get-GatewaySettings
@@ -331,12 +341,15 @@ function Test-WorkspaceModels {
     Wait-Web
     Write-Host '[OK] PostgreSQL, API and web workspace'
     if (Test-Port $ports.cache) { Write-Host '[OK] Cache' }
+    if (!(Test-Port $ports.renderer)) { throw 'The delivery renderer is not running.' }
+    Write-Host '[OK] Delivery renderer'
     else { throw 'The cache port is not responding.' }
     $credentials = Get-Content -LiteralPath $databaseFile -Raw | ConvertFrom-Json
     $selection = @'
 SELECT COALESCE(jsonb_agg(jsonb_build_object('tenant', c.tenant_id, 'name', m->>'name', 'kind', m->>'kind',
     'connection', m->>'connection', 'pending', m->'pending', 'kimi', (m->>'baseUrl' ~* '^https://api\.moonshot\.(cn|ai)/v1/?$'
-      AND m->>'providerModel' ~ '/kimi-k3\.1-pro(-highspeed)?$')) ORDER BY c.tenant_id, m->>'name'), '[]')
+      AND m->>'providerModel' ~ '/kimi-k3\.1-pro(-highspeed)?$'),
+    'deepSeek', btrim(m->>'baseUrl') ~* '^https://api\.deepseek\.com(/v1)?/?$') ORDER BY c.tenant_id, m->>'name'), '[]')
 FROM dlc_ai_configuration c CROSS JOIN LATERAL jsonb_array_elements(c.document->'models') m
 WHERE m->'enabled' = 'true'::jsonb;
 '@
@@ -381,6 +394,8 @@ switch ($Action) {
     'Build' {
         & node (Join-Path $PSScriptRoot 'prepare-source.mjs')
         Assert-Exit 'Upstream source preparation'
+        & npm --prefix $renderer ci --ignore-scripts --no-audit --no-fund
+        Assert-Exit 'Delivery renderer dependencies'
         $env:JAVA_HOME = Split-Path (Split-Path (Find-Tool 'Jdk' 'java.exe'))
         $maven = Find-Tool 'Maven' 'mvn.cmd'
         & $maven -B -ntp "-Dmaven.repo.local=$cache" -f (Join-Path $backend 'pom.xml') -pl yudao-server -am '-Dmaven.test.skip=true' package
@@ -403,7 +418,7 @@ switch ($Action) {
     'Check' { exit (Test-WorkspaceModels) }
     'Stop' { Stop-Local }
     'Status' {
-        foreach ($name in @('database', 'cache', 'api', 'web', 'gateway')) {
+        foreach ($name in @('database', 'cache', 'api', 'web', 'gateway', 'renderer')) {
             [PSCustomObject]@{ Service = $name; Port = $ports[$name]; Running = [bool](Get-OwnedProcess $name) }
         }
     }

@@ -8,6 +8,8 @@
 
 启动会复用已有的数据库、模型密钥和网关设置。重复双击会沿用已运行的服务。每次模型检查使用一条固定测试文本，公网模型可能产生少量 Token 用量。
 
+启动器会自动查找 PowerShell 7.4 或更新版本。找不到时，首次启动会从 [PowerShell 官方发布页](https://github.com/PowerShell/PowerShell/releases/tag/v7.6.9) 下载并校验 Windows x64 便携版，保存到项目的 `.dlc-local/tools/`，供下次启动直接复用。首次下载需要能访问 GitHub，无需管理员权限。
+
 ## 窗口提示需要处理时
 
 | 提示 | 如何处理 |
@@ -21,12 +23,12 @@
 
 ## 重新检测或停止
 
-在项目目录打开 PowerShell，执行对应命令。
+在项目目录打开终端，执行对应命令。
 
 ```powershell
-pwsh -File dev/local.ps1 -Action Check   # 检查正在运行的平台、网关和模型
-pwsh -File dev/local.ps1 -Action Status  # 查看本地服务进程
-pwsh -File dev/local.ps1 -Action Stop    # 停止本地服务
+.\dev\start-local.cmd Check   # 检查正在运行的平台、网关和模型
+.\dev\start-local.cmd Status  # 查看本地服务进程
+.\dev\start-local.cmd Stop    # 停止本地服务
 ```
 
 `Launch` 和 `Check` 使用三种退出码。`0` 表示全部检查通过。`2` 表示平台可用但模型检查需要处理。`1` 表示平台组件启动或检查失败。

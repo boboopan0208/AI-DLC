@@ -46,7 +46,8 @@ export async function checkModels({ models, gateway, adminKey, callerKey, fetche
       : {
           messages: [{ role: 'system', content: 'Reply with OK.' }, { role: 'user', content: 'DLC connection test' }],
           max_tokens: 128,
-          ...(model.kimi ? { reasoning_effort: 'low' } : {})
+          ...(model.kimi ? { reasoning_effort: 'low' } : {}),
+          ...(model.deepSeek ? { extra_body: { thinking: { type: 'disabled' } } } : {})
         }) };
     try {
       let response = await request(path, payload, callerKey || adminKey, model.kimi ? 25000 : 15000);

@@ -48,7 +48,7 @@ import Prototypes from './Prototypes.vue'
 import Plan from './Plan.vue'
 import { modules } from './routes'
 import { brand } from './ai'
-import { endpoint } from './workspace'
+import { endpoint, useCurrentProject } from './workspace'
 import type { Project, View } from './workspace'
 import './workspace.css'
 
@@ -60,10 +60,10 @@ const initializing = ref(true)
 const loadError = ref(false)
 const busy = ref(false)
 const module = computed(() => modules.find(item => item.name === route.name) ?? modules[0])
-const project = computed(() => projects.value.find(item => String(item.id) === route.query.project)
-  ?? projects.value[0])
+const project = useCurrentProject(projects)
 const view = computed(() => workspace.value?.projectId === project.value?.id ? workspace.value?.view : undefined)
-const orderedModules = computed(() => [...modules].sort((a, b) => brand.value.order.indexOf(a.path) - brand.value.order.indexOf(b.path)))
+const orderedModules = computed(() => modules.filter(item => router.hasRoute(item.name))
+  .sort((a, b) => brand.value.order.indexOf(a.path) - brand.value.order.indexOf(b.path)))
 const screens = { requirements: Requirements, prototypes: Prototypes, plan: Plan }
 const descriptions = {
   projects: '统览项目进展、交付物和协作成员。',

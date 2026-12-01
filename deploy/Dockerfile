@@ -12,6 +12,16 @@ RUN --mount=type=cache,target=/pnpm-store \
     npx --yes pnpm@10.33.0 install --frozen-lockfile --store-dir /pnpm-store
 RUN node --max-old-space-size=6144 node_modules/vite/bin/vite.js build --mode dlc-server
 
+FROM node:24-bookworm-slim AS renderer
+WORKDIR /opt/dlc-render
+COPY platform/render/package.json platform/render/package-lock.json ./
+COPY platform/render/vendor ./vendor
+RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund
+COPY platform/render/server.mjs platform/render/prototype.mjs platform/render/deck.mjs ./
+ENV DLC_RENDER_BIND=0.0.0.0 DLC_RENDER_PORT=49158
+USER node
+CMD ["node", "server.mjs"]
+
 FROM nginx:1.28-alpine AS web
 COPY --from=frontend /src/.dlc-local/upstream/frontend/dist/ /usr/share/nginx/html/
 COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf

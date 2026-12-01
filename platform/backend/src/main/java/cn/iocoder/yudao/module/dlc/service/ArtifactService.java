@@ -31,7 +31,8 @@ public class ArtifactService {
     private static final String ROW = "id, kind, artifact_id, base_id, feedback, status, number, published_number, model, error, created_at, completed_at, "
             + "COALESCE((request->>'allowCloud')::boolean, false) AS cloud, request->>'style' AS style_json, "
             + "request->>'skills' AS skills_json, (request->>'basePublished')::integer AS base_published, "
-            + "office_task->'input'->>'format' AS format, office_task->'input'->>'title' AS title";
+            + "office_task->'input'->>'format' AS format, office_task->'input'->>'title' AS title, "
+            + "request->>'source' AS source, (request->>'sourceVersion')::integer AS source_version";
     private static final String JOB = "id, project_id, tenant_id, actor_id, kind, artifact_id, base_id, request::text, feedback, office_task::text";
     private final JdbcClient jdbc;
     private final TransactionTemplate transactions;
@@ -40,6 +41,8 @@ public class ArtifactService {
     private final AiUsage usage;
     private final SkillHub skillHub;
     private final OfficeLibrary office;
+    private final DeliveryRenderer renderer;
+    private final DeliveryAccess access;
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(task -> {
         var thread = new Thread(task, "dlc-artifact-worker");
         thread.setDaemon(true);
@@ -47,7 +50,7 @@ public class ArtifactService {
     });
 
     public ArtifactService(DataSource data, PlatformTransactionManager manager, WorkspaceService workspaces, AiGeneration generation,
-                           AiUsage usage, SkillHub skillHub, OfficeLibrary office) {
+                           AiUsage usage, SkillHub skillHub, OfficeLibrary office, DeliveryRenderer renderer, DeliveryAccess access) {
         jdbc = JdbcClient.create(data);
         transactions = new TransactionTemplate(manager);
         this.workspaces = workspaces;
@@ -55,6 +58,8 @@ public class ArtifactService {
         this.usage = usage;
         this.skillHub = skillHub;
         this.office = office;
+        this.renderer = renderer;
+        this.access = access;
     }
 
     @PostConstruct
@@ -65,6 +70,8 @@ public class ArtifactService {
 
     @Transactional
     public Revision start(long tenant, long user, long project, Start command) {
+        require(command != null && command.kind() != null, "请选择交付物类型。");
+        access.artifact(user, command.kind());
         if (OfficeOutput.supports(command.kind())) return startOffice(tenant, user, project, command);
         require(command.request() != null && (PRD.equals(command.kind()) || PROTOTYPE.equals(command.kind())), "请选择文件类型和生成模板。");
         var input = command.request();
@@ -123,7 +130,8 @@ public class ArtifactService {
     }
 
     private Revision startOffice(long tenant, long user, long project, Start command) {
-        editor(workspaces.view(tenant, user, project));
+        var view = workspaces.view(tenant, user, project);
+        editor(view);
         var request = command.request();
         String kind = command.kind();
         require(request != null && kind.equals(request.purpose()) && request.template() != null && request.version() > 0, "请选择有效的生成规则。");
@@ -131,11 +139,14 @@ public class ArtifactService {
         String id = command.artifactId() == null ? UUID.randomUUID().toString() : command.artifactId();
         String feedback = command.feedback() == null ? "" : command.feedback().strip();
         require(feedback.length() <= 4000, "修改意见最多 4000 字。");
-        var task = OfficeOutput.prepare(kind, command.office(), "quote".equals(kind) ? office.prices(tenant) : List.of());
+        boolean linked = request.source() != null || request.sourceVersion() != null;
+        if (linked) AiGeneration.officeRequirement(view, request);
+        var task = OfficeOutput.prepare(kind, command.office(), "quote".equals(kind) ? office.prices(tenant) : List.of(), linked);
         if (command.artifactId() != null) {
             require(command.baseId() != null, "请选择要修订的历史版本。");
-            success(project, kind, id, command.baseId());
-            var previous = officeJob(project, command.baseId()).task();
+            var previousJob = officeJob(project, command.baseId());
+            require(kind.equals(previousJob.kind()) && id.equals(previousJob.artifactId()), "请选择该文件的历史版本。");
+            var previous = previousJob.task();
             require(previous.input().format().equals(task.input().format()), "请为新的输出格式新建文件系列。");
             if ("quote".equals(kind) && java.util.Objects.equals(previous.input().quantities(), task.input().quantities())
                     && previous.input().tax().compareTo(task.input().tax()) == 0 && previous.input().discount().compareTo(task.input().discount()) == 0) {
@@ -166,10 +177,24 @@ public class ArtifactService {
     }
 
     @Transactional
+    public List<Revision> startDelivery(long tenant, long user, long project, List<Start> commands) {
+        require(commands != null && !commands.isEmpty() && commands.size() <= 2
+                && commands.stream().allMatch(command -> command != null && (PROTOTYPE.equals(command.kind()) || "proposal".equals(command.kind()))
+                && command.request() != null && command.request().source() != null && command.request().sourceVersion() != null
+                && command.artifactId() == null && command.baseId() == null), "请选择定稿需求、目标模板和交付格式。");
+        var source = commands.getFirst().request();
+        require(commands.stream().map(Start::kind).distinct().count() == commands.size()
+                && commands.stream().allMatch(command -> source.source().equals(command.request().source())
+                && source.sourceVersion().equals(command.request().sourceVersion())), "一批交付物必须来自同一需求定稿版本。");
+        return commands.stream().map(command -> start(tenant, user, project, command)).toList();
+    }
+
+    @Transactional
     public Revision retry(long tenant, long user, long project, UUID id, boolean allowCloud) {
         editor(workspaces.view(tenant, user, project));
         Job job = jdbc.sql("SELECT " + JOB + " FROM dlc_artifact_revision WHERE id=:id AND project_id=:project AND status='failed'")
                 .param("id", id).param("project", project).query(Job.class).optional().orElseThrow(ArtifactService::missing);
+        access.artifact(user, job.kind());
         AiGeneration.Request request = request(job);
         skillHub.resolve(tenant, job.kind(), request.skills());
         require(!Boolean.TRUE.equals(request.allowCloud()) || allowCloud, "请确认重试时允许公网调用。");
@@ -179,6 +204,7 @@ public class ArtifactService {
     @Transactional
     public List<Revision> list(long tenant, long user, long project, String kind, String artifact) {
         var view = workspaces.view(tenant, user, project);
+        access.artifact(user, kind);
         if (PRD.equals(kind)) requirement(view, artifact);
         else if (PROTOTYPE.equals(kind)) prototype(view, artifact);
         else if (!OfficeOutput.supports(kind)) throw missing();
@@ -191,6 +217,7 @@ public class ArtifactService {
     @Transactional
     public JsonNode preview(long tenant, long user, long project, UUID id) {
         workspaces.view(tenant, user, project);
+        checkArtifactAccess(user, project, id);
         return jsonContent(project, id);
     }
 
@@ -200,6 +227,7 @@ public class ArtifactService {
         var file = jdbc.sql("SELECT kind, artifact_id, number, body, office_task->'input'->>'format' AS format, office_task->'input'->>'title' AS title "
                         + "FROM dlc_artifact_revision WHERE project_id=:project AND id=:id AND status='succeeded'")
                 .param("project", project).param("id", id).query(StoredFile.class).optional().orElseThrow(ArtifactService::missing);
+        access.artifact(user, file.kind());
         if (OfficeOutput.supports(file.kind())) {
             if (file.body() == null) throw new ServiceException(409, "请先核对内容并确认导出。");
             return new File(file.title() + "-v" + file.number() + "." + file.format(), file.body(), file.format());
@@ -211,6 +239,7 @@ public class ArtifactService {
 
     @Transactional
     public File legacyPrototype(long tenant, long user, long project, String id) {
+        access.artifact(user, PROTOTYPE);
         var item = prototype(workspaces.view(tenant, user, project), id);
         if (item.pages().isEmpty()) throw missing();
         return new File(item.name() + "-v1.html", ArtifactFiles.html(item.name(), sourceLabel(item), ArtifactFiles.legacy(item),
@@ -220,6 +249,7 @@ public class ArtifactService {
     @Transactional
     public int publish(long tenant, long user, long project, UUID id) {
         var view = workspaces.view(tenant, user, project);
+        checkArtifactAccess(user, project, id);
         var row = jdbc.sql("SELECT kind, artifact_id, number, published_number, actor_id, run_id FROM dlc_artifact_revision WHERE id=:id AND project_id=:project AND status='succeeded'")
                 .param("id", id).param("project", project).query(Publication.class).optional().orElseThrow(ArtifactService::missing);
         if (PROTOTYPE.equals(row.kind())) {
@@ -275,7 +305,8 @@ public class ArtifactService {
             var view = workspaces.view(job.tenantId(), job.actorId(), job.projectId());
             editor(view);
             var request = request(job);
-            JsonNode base = job.baseId() == null ? null : jsonContent(job.projectId(), job.baseId());
+            JsonNode base = job.baseId() == null ? null : job.task() == null ? jsonContent(job.projectId(), job.baseId())
+                    : storedContent(job.projectId(), job.baseId()).orElse(null);
             if (base == null && request.basePublished() != null && PRD.equals(job.kind())) {
                 base = publishedContent(requirement(view, job.artifactId()), request.basePublished());
             }
@@ -308,10 +339,13 @@ public class ArtifactService {
         JsonNode content = result.value();
         try {
             if (job.task() != null) {
-                content = OfficeOutput.content(job.task(), OfficeOutput.sections(result.value()));
-                bytes = null;
+                var task = job.task();
+                var sections = OfficeOutput.sections(result.value());
+                content = OfficeOutput.content(task, sections);
+                bytes = "proposal".equals(job.kind()) && renderer.enabled() ? renderer.office(task, sections,
+                        office.template(job.tenantId(), job.kind(), task.input().format(), task.input().layout())) : null;
             } else bytes = word ? ArtifactFiles.word(requirement(view, job.artifactId()).title(), number, ArtifactFiles.prd(result.value()))
-                    : ArtifactFiles.html(prototype.name(), sourceLabel(prototype), result.value(), PrototypeStyle.checked(request(job).style()));
+                    : renderer.html(prototype.name(), sourceLabel(prototype), result.value(), PrototypeStyle.checked(request(job).style()));
         } catch (java.io.IOException error) {
             throw new IllegalStateException(error);
         }
@@ -329,24 +363,27 @@ public class ArtifactService {
     public OfficeDraft officeDraft(long tenant, long user, long project, UUID id) {
         workspaces.view(tenant, user, project);
         var job = officeJob(project, id);
+        access.artifact(user, job.kind());
         var request = request(job);
-        return new OfficeDraft(job.task().input(), request.template(), request.documents(), request.model(), request.skills());
+        return new OfficeDraft(job.task().input(), request.template(), request.documents(), request.model(), request.skills(),
+                request.source(), request.sourceVersion());
     }
 
     @Transactional
     public void confirmOffice(long tenant, long user, long project, UUID id, JsonNode changes) throws java.io.IOException {
         editor(workspaces.view(tenant, user, project));
         var job = officeJob(project, id);
+        access.artifact(user, job.kind());
         var current = jsonContent(project, id);
         List<OfficeOutput.Section> sections;
         try { sections = OfficeOutput.sections(changes == null ? current : changes); }
         catch (FileGeneration.OutputFailure error) { throw new ServiceException(400, "请检查文件章节标题和正文。"); }
         var task = job.task();
-        var layout = office.body(tenant, job.kind(), task.input().format(), task.input().layout());
+        var layout = office.template(tenant, job.kind(), task.input().format(), task.input().layout());
         int updated = jdbc.sql("""
                 UPDATE dlc_artifact_revision SET body=:body, content=CAST(:content AS jsonb), published_number=number
                 WHERE id=:id AND project_id=:project AND status='succeeded' AND published_number IS NULL
-                """).param("body", OfficeOutput.render(task, sections, layout)).param("content", OfficeOutput.content(task, sections).toString())
+                """).param("body", renderer.office(task, sections, layout)).param("content", OfficeOutput.content(task, sections).toString())
                 .param("id", id).param("project", project).update();
         if (updated == 0) throw new ServiceException(409, "该版本已经确认，请刷新查看。");
         var run = jdbc.sql("SELECT run_id FROM dlc_artifact_revision WHERE id=:id").param("id", id).query(UUID.class).single();
@@ -354,8 +391,15 @@ public class ArtifactService {
     }
 
     private Job officeJob(long project, UUID id) {
-        return jdbc.sql("SELECT " + JOB + " FROM dlc_artifact_revision WHERE id=:id AND project_id=:project AND office_task IS NOT NULL")
+        return jdbc.sql("SELECT " + JOB + " FROM dlc_artifact_revision WHERE id=:id AND project_id=:project AND office_task IS NOT NULL "
+                        + "AND status IN ('succeeded', 'failed')")
                 .param("id", id).param("project", project).query(Job.class).optional().orElseThrow(ArtifactService::missing);
+    }
+
+    private void checkArtifactAccess(long user, long project, UUID id) {
+        String kind = jdbc.sql("SELECT kind FROM dlc_artifact_revision WHERE id=:id AND project_id=:project")
+                .param("id", id).param("project", project).query(String.class).optional().orElseThrow(ArtifactService::missing);
+        access.artifact(user, kind);
     }
 
     private void success(long project, String kind, String artifact, UUID id) {
@@ -377,9 +421,12 @@ public class ArtifactService {
     }
 
     private JsonNode jsonContent(long project, UUID id) {
+        return storedContent(project, id).orElseThrow(ArtifactService::missing);
+    }
+
+    private java.util.Optional<JsonNode> storedContent(long project, UUID id) {
         return jdbc.sql("SELECT content::text FROM dlc_artifact_revision WHERE id=:id AND project_id=:project AND status='succeeded'")
-                .param("id", id).param("project", project).query(String.class).optional().map(value -> JsonUtils.parseObject(value, JsonNode.class))
-                .orElseThrow(ArtifactService::missing);
+                .param("id", id).param("project", project).query(String.class).optional().map(value -> JsonUtils.parseObject(value, JsonNode.class));
     }
 
     private static AiGeneration.Request request(Job job) { return JsonUtils.parseObject(job.request(), AiGeneration.Request.class); }
@@ -403,17 +450,20 @@ public class ArtifactService {
     }
 
     public record Start(String kind, String artifactId, UUID baseId, String name, String feedback, AiGeneration.Request request, OfficeOutput.Input office) {}
-    public record OfficeDraft(OfficeOutput.Input input, UUID template, List<UUID> documents, UUID model, List<SkillHub.Ref> skills) {}
+    public record OfficeDraft(OfficeOutput.Input input, UUID template, List<UUID> documents, UUID model, List<SkillHub.Ref> skills,
+                              String source, Integer sourceVersion) {}
     public record Revision(UUID id, String kind, String artifactId, UUID baseId, String feedback, String status, Integer number,
                            Integer publishedNumber, String model, String error, OffsetDateTime createdAt, OffsetDateTime completedAt,
-                           boolean cloud, PrototypeStyle style, List<SkillHub.Ref> skills, Integer basePublished, String format, String title) {}
+                           boolean cloud, PrototypeStyle style, List<SkillHub.Ref> skills, Integer basePublished, String format, String title,
+                           String source, Integer sourceVersion) {}
     private record RevisionRow(UUID id, String kind, String artifactId, UUID baseId, String feedback, String status, Integer number,
                                Integer publishedNumber, String model, String error, OffsetDateTime createdAt, OffsetDateTime completedAt,
-                               boolean cloud, String styleJson, String skillsJson, Integer basePublished, String format, String title) {
+                               boolean cloud, String styleJson, String skillsJson, Integer basePublished, String format, String title,
+                               String source, Integer sourceVersion) {
         Revision response() {
             return new Revision(id, kind, artifactId, baseId, feedback, status, number, publishedNumber, model, error, createdAt,
                     completedAt, cloud, styleJson == null ? null : JsonUtils.parseObject(styleJson, PrototypeStyle.class),
-                    skillsJson == null ? List.of() : JsonUtils.parseArray(skillsJson, SkillHub.Ref.class), basePublished, format, title);
+                    skillsJson == null ? List.of() : JsonUtils.parseArray(skillsJson, SkillHub.Ref.class), basePublished, format, title, source, sourceVersion);
         }
     }
     public record File(String name, byte[] body, String format) {}
