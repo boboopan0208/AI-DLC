@@ -72,6 +72,11 @@ public class WorkspaceController {
         return success(artifacts.list(tenant(), user(), projectId, kind, artifact));
     }
 
+    @GetMapping("/approved-prototypes")
+    public CommonResult<List<ArtifactService.PrototypeChoice>> approvedPrototypes(@PathVariable long projectId) {
+        return success(artifacts.approvedPrototypes(tenant(), user(), projectId));
+    }
+
     @PostMapping("/artifact-versions")
     @ApiAccessLog(requestEnable = false)
     public CommonResult<ArtifactService.Revision> start(@PathVariable long projectId, @RequestBody ArtifactService.Start command) {
@@ -91,8 +96,10 @@ public class WorkspaceController {
     }
 
     @PostMapping("/artifact-versions/{id}/retry")
-    public CommonResult<ArtifactService.Revision> retry(@PathVariable long projectId, @PathVariable UUID id, @RequestParam(defaultValue = "false") boolean allowCloud) {
-        return success(artifacts.retry(tenant(), user(), projectId, id, allowCloud));
+    public CommonResult<ArtifactService.Revision> retry(@PathVariable long projectId, @PathVariable UUID id,
+                                                       @RequestParam(defaultValue = "false") boolean allowCloud,
+                                                       @RequestParam(required = false) UUID model) {
+        return success(artifacts.retry(tenant(), user(), projectId, id, allowCloud, model));
     }
 
     @PostMapping("/artifact-versions/{id}/publish")

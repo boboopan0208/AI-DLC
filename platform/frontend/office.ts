@@ -15,7 +15,8 @@ export interface LayoutRef { id: string; version: number }
 export interface OfficeLayout extends LayoutRef { purpose: BusinessKind; format: OfficeFormat; name: string }
 export interface Price { code: string; name: string; unit: string; price: number }
 export interface OfficeOptions { layouts: OfficeLayout[]; prices: Price[]; uploadLimits?: Partial<Record<OfficeFormat, number>> }
-export interface Section { title: string; text: string }
+export interface Section { title: string; text: string; layout?: string; screen?: string }
+export interface ApprovedPrototype { id: string; title: string; number: number; requirement: string; requirementVersion: number }
 export interface QuoteRole { name: string; people: number }
 export interface QuoteEffort { category: string; role: string; people: number; daysPerPerson: number; basis: string }
 export const personDays = (item: QuoteEffort) => Math.round(item.people * item.daysPerPerson * 10) / 10
@@ -23,7 +24,7 @@ export const validQuantity = (value: string | number) => /^\d+(?:\.\d)?$/.test(S
 export interface OfficeInput {
   format: OfficeFormat; title: string; layout?: LayoutRef; client: string; notes: string
   industry: string; size: string; competitors: string; from?: string; to?: string; materials: string[]
-  outline?: string; approach?: string; effort?: QuoteEffort[]
+  outline?: string; approach?: string; effort?: QuoteEffort[]; prototypeVersion?: string
   quantities: { code: string; quantity: number | string }[]; tax: number; discount: number
   metrics: { tickets?: number; withinSla?: number; responseMinutes?: number }
 }
@@ -32,8 +33,10 @@ export interface OfficeDraft {
 }
 export interface OfficeContent {
   sections: Section[]
+  prototype?: ApprovedPrototype & { pages: { key: string; name: string }[] }
   effort?: QuoteEffort[]
   lines: { code: string; name: string; unit: string; quantity: number; unitPrice: number; net: number; tax: number; total: number }[]
   metrics: Record<string, string>
 }
 export const loadOffice = () => request.get<OfficeOptions>({ url: '/dlc/office' })
+export const approvedPrototypes = (project: number) => request.get<ApprovedPrototype[]>({ url: `/dlc/projects/${project}/approved-prototypes` })

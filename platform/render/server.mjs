@@ -1,17 +1,19 @@
 import { createServer } from 'node:http'
 import { checkMapping, presentation } from './deck.mjs'
 import { prototypeHtml } from './prototype.mjs'
+import { capturePrototype } from './prototype-capture.mjs'
 
 const jsonLimit = 12 * 1024 * 1024
 const metadataLimit = 1024 * 1024
 const types = {
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   html: 'text/html; charset=utf-8',
-  mapping: 'application/json'
+  mapping: 'application/json', snapshot: 'image/png'
 }
 const handlers = {
   pptx: presentation,
   html: prototypeHtml,
+  snapshot: capturePrototype,
   mapping: async (input, template) => {
     await checkMapping(template, input.mapping)
     return '{"valid":true}'

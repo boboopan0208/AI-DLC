@@ -76,11 +76,14 @@ public class ArtifactService {
         require(command.request() != null && (PRD.equals(command.kind()) || PROTOTYPE.equals(command.kind())), "请选择文件类型和生成模板。");
         var input = command.request();
         require(command.kind().equals(input.purpose()) && input.template() != null && input.version() > 0, "请选择有效的生成模板。");
+        input = resolvePreset(tenant, input);
         skillHub.resolve(tenant, command.kind(), input.skills());
         String feedback = command.feedback() == null ? "" : command.feedback().strip();
         require(feedback.length() <= 4000, "修改意见最多 4000 字。");
         var view = workspaces.view(tenant, user, project);
         editor(view);
+        if (PROTOTYPE.equals(command.kind()) && input.fallbackModel() != null) generation.validatePrototypeModelChoice(tenant, input);
+        else require(input.fallbackModel() == null, "备用模型仅适用于原型生成。");
         String id = command.artifactId();
         if (id == null) {
             require(command.baseId() == null && input.basePublished() == null, "新文件不能指定历史版本。");
@@ -109,7 +112,7 @@ public class ArtifactService {
             }
             input = new AiGeneration.Request(PRD, input.template(), input.version(), item.title(), item.brief(), item.projectType(),
                     item.industry(), item.complexity(), item.attachment() == null ? null : item.attachment().id(), null, null,
-                    null, null, input.documents(), input.allowCloud(), input.model(), input.skills(), null, input.basePublished(), null);
+                    null, null, input.documents(), input.allowCloud(), input.model(), input.skills(), null, input.basePublished(), null, null);
         } else {
             var item = prototype(view, id);
             var style = input.style();
@@ -123,7 +126,7 @@ public class ArtifactService {
             }
             input = new AiGeneration.Request(PROTOTYPE, input.template(), input.version(), null, null, null, null, null, null,
                     item.source().id(), item.source().number(), null, null, input.documents(), input.allowCloud(), input.model(),
-                    input.skills(), style, null, null);
+                    input.skills(), style, null, null, input.fallbackModel());
         }
         if (command.baseId() != null) success(project, command.kind(), id, command.baseId());
         return insert(tenant, user, project, command.kind(), id, command.baseId(), input, feedback);
@@ -135,13 +138,26 @@ public class ArtifactService {
         var request = command.request();
         String kind = command.kind();
         require(request != null && kind.equals(request.purpose()) && request.template() != null && request.version() > 0, "请选择有效的生成规则。");
+        request = resolvePreset(tenant, request);
         skillHub.resolve(tenant, kind, request.skills());
         String id = command.artifactId() == null ? UUID.randomUUID().toString() : command.artifactId();
         String feedback = command.feedback() == null ? "" : command.feedback().strip();
         require(feedback.length() <= 4000, "修改意见最多 4000 字。");
+        OfficeOutput.PrototypeSource prototypeSource = null;
+        if (command.office() != null && command.office().prototypeVersion() != null) {
+            require("proposal".equals(kind), "只有售前方案可引用定稿原型。");
+            access.artifact(user, PROTOTYPE);
+            prototypeSource = approvedSource(tenant, project, view, command.office().prototypeVersion());
+            require(request.source() == null && request.sourceVersion() == null
+                    || prototypeSource.requirement().equals(request.source()) && java.util.Objects.equals(prototypeSource.requirementVersion(), request.sourceVersion()),
+                    "关联需求须与原型来源版本一致。");
+            request = request.withSource(prototypeSource.requirement(), prototypeSource.requirementVersion());
+        }
+        require(!AiSettings.presetId(7).equals(request.template()) || prototypeSource != null, "请选择已经定稿的原型版本。");
         boolean linked = request.source() != null || request.sourceVersion() != null;
         if (linked) AiGeneration.officeRequirement(view, request);
         var task = OfficeOutput.prepare(kind, command.office(), "quote".equals(kind) ? office.prices(tenant) : List.of(), linked);
+        if (prototypeSource != null) task = new OfficeOutput.Task(task.input(), task.lines(), task.metrics(), prototypeSource);
         if (command.artifactId() != null) {
             require(command.baseId() != null, "请选择要修订的历史版本。");
             var previousJob = officeJob(project, command.baseId());
@@ -161,6 +177,17 @@ public class ArtifactService {
                     OfficeOutput.metrics(OperationsMetrics.collect(task.input().metrics(), materials)));
         }
         return insert(tenant, user, project, kind, id, command.baseId(), request, feedback, task);
+    }
+
+    private AiGeneration.Request resolvePreset(long tenant, AiGeneration.Request request) {
+        UUID skill = DeliveryPresets.defaultSkill(request.template());
+        if (skill == null) return request;
+        var refs = new java.util.ArrayList<>(request.skills() == null ? List.<SkillHub.Ref>of() : request.skills());
+        if (refs.stream().noneMatch(ref -> skill.equals(ref.id()))) {
+            skillHub.options(tenant, request.purpose()).stream().filter(choice -> skill.equals(choice.id()) && choice.latest())
+                    .findFirst().ifPresent(choice -> refs.add(new SkillHub.Ref(choice.id(), choice.version())));
+        }
+        return request.withSkills(refs);
     }
 
     @Transactional
@@ -190,14 +217,21 @@ public class ArtifactService {
     }
 
     @Transactional
-    public Revision retry(long tenant, long user, long project, UUID id, boolean allowCloud) {
+    public Revision retry(long tenant, long user, long project, UUID id, boolean allowCloud, UUID model) {
         editor(workspaces.view(tenant, user, project));
         Job job = jdbc.sql("SELECT " + JOB + " FROM dlc_artifact_revision WHERE id=:id AND project_id=:project AND status='failed'")
                 .param("id", id).param("project", project).query(Job.class).optional().orElseThrow(ArtifactService::missing);
         access.artifact(user, job.kind());
+        if (job.task() != null && job.task().prototype() != null) access.artifact(user, PROTOTYPE);
         AiGeneration.Request request = request(job);
         skillHub.resolve(tenant, job.kind(), request.skills());
-        require(!Boolean.TRUE.equals(request.allowCloud()) || allowCloud, "请确认重试时允许公网调用。");
+        if (model == null) {
+            require(!Boolean.TRUE.equals(request.allowCloud()) || allowCloud, "请确认重试时允许公网调用。");
+        } else {
+            require(PROTOTYPE.equals(job.kind()), "只有原型任务支持直接更换模型重试。");
+            request = request.withRetryModel(model, allowCloud);
+            generation.validatePrototypeModelChoice(tenant, request);
+        }
         return insert(tenant, user, project, job.kind(), job.artifactId(), job.baseId(), request, job.feedback(), job.task());
     }
 
@@ -255,7 +289,8 @@ public class ArtifactService {
         if (PROTOTYPE.equals(row.kind())) {
             editor(view);
             jdbc.sql("""
-                    UPDATE dlc_artifact_revision SET published_number=CASE WHEN id=:id THEN number ELSE NULL END
+                    UPDATE dlc_artifact_revision SET published_number=CASE WHEN id=:id THEN number ELSE NULL END,
+                      prototype_approved_at=CASE WHEN id=:id THEN COALESCE(prototype_approved_at, now()) ELSE prototype_approved_at END
                     WHERE project_id=:project AND kind='prototype' AND artifact_id=:artifact AND (id=:id OR published_number IS NOT NULL)
                     """).param("project", project).param("artifact", row.artifactId()).param("id", id).update();
             return row.number();
@@ -380,10 +415,12 @@ public class ArtifactService {
         catch (FileGeneration.OutputFailure error) { throw new ServiceException(400, "请检查文件章节标题和正文。"); }
         var task = job.task();
         var layout = office.template(tenant, job.kind(), task.input().format(), task.input().layout());
+        if (task.prototype() != null) access.artifact(user, PROTOTYPE);
+        var deck = proposalScreens(project, task, sections, renderer.office(task, sections, layout));
         int updated = jdbc.sql("""
                 UPDATE dlc_artifact_revision SET body=:body, content=CAST(:content AS jsonb), published_number=number
                 WHERE id=:id AND project_id=:project AND status='succeeded' AND published_number IS NULL
-                """).param("body", renderer.office(task, sections, layout)).param("content", OfficeOutput.content(task, sections).toString())
+                """).param("body", deck).param("content", OfficeOutput.content(task, sections).toString())
                 .param("id", id).param("project", project).update();
         if (updated == 0) throw new ServiceException(409, "该版本已经确认，请刷新查看。");
         var run = jdbc.sql("SELECT run_id FROM dlc_artifact_revision WHERE id=:id").param("id", id).query(UUID.class).single();
@@ -394,6 +431,49 @@ public class ArtifactService {
         return jdbc.sql("SELECT " + JOB + " FROM dlc_artifact_revision WHERE id=:id AND project_id=:project AND office_task IS NOT NULL "
                         + "AND status IN ('succeeded', 'failed')")
                 .param("id", id).param("project", project).query(Job.class).optional().orElseThrow(ArtifactService::missing);
+    }
+
+    public List<PrototypeChoice> approvedPrototypes(long tenant, long user, long project) {
+        var view = workspaces.view(tenant, user, project);
+        access.artifact(user, "proposal");
+        access.artifact(user, PROTOTYPE);
+        return jdbc.sql("""
+                SELECT id, artifact_id, number FROM dlc_artifact_revision WHERE tenant_id=:tenant AND project_id=:project
+                AND kind='prototype' AND status='succeeded' AND prototype_approved_at IS NOT NULL ORDER BY prototype_approved_at DESC
+                """).param("tenant", tenant).param("project", project).query(Approved.class).list().stream().map(row -> {
+                    var item = prototype(view, row.artifactId());
+                    return new PrototypeChoice(row.id(), item.name(), row.number(), item.source().id(), item.source().number());
+                }).toList();
+    }
+
+    private OfficeOutput.PrototypeSource approvedSource(long tenant, long project, WorkspaceService.View view, UUID id) {
+        var row = jdbc.sql("""
+                SELECT id, artifact_id, number FROM dlc_artifact_revision WHERE tenant_id=:tenant AND project_id=:project AND id=:id
+                AND kind='prototype' AND status='succeeded' AND prototype_approved_at IS NOT NULL
+                """).param("tenant", tenant).param("project", project).param("id", id).query(Approved.class).optional()
+                .orElseThrow(() -> new ServiceException(400, "请选择当前项目内已定稿的原型版本。"));
+        var item = prototype(view, row.artifactId());
+        var pages = new java.util.ArrayList<OfficeOutput.PrototypePage>();
+        for (var page : jsonContent(project, id).path("screens")) {
+            pages.add(new OfficeOutput.PrototypePage(page.path("key").asText(), page.path("name").asText(), page.path("description").asText()));
+        }
+        require(!pages.isEmpty(), "原型版本缺少可引用的页面。");
+        return new OfficeOutput.PrototypeSource(id, item.name(), row.number(), item.source().id(), item.source().number(), pages);
+    }
+
+    private byte[] proposalScreens(long project, OfficeOutput.Task task, List<OfficeOutput.Section> sections, byte[] deck) throws java.io.IOException {
+        var source = task.prototype();
+        if (source == null) return deck;
+        var keys = sections.stream().map(OfficeOutput.Section::screen).filter(java.util.Objects::nonNull).distinct().toList();
+        var pages = source.pages().stream().filter(page -> keys.contains(page.key())).limit(5).toList();
+        if (pages.isEmpty()) pages = source.pages().stream().limit(2).toList();
+        var style = PrototypeStyle.checked(styleOf(project, source.id()));
+        var prototype = jsonContent(project, source.id());
+        var screenshots = new LinkedHashMap<String, byte[]>();
+        for (var page : pages) {
+            screenshots.put("原型演示 · " + page.name() + " · v" + source.number(), renderer.snapshot(source.title(), page.key(), prototype, style));
+        }
+        return OfficeOutput.withScreenshots(deck, screenshots);
     }
 
     private void checkArtifactAccess(long user, long project, UUID id) {
@@ -450,6 +530,8 @@ public class ArtifactService {
     }
 
     public record Start(String kind, String artifactId, UUID baseId, String name, String feedback, AiGeneration.Request request, OfficeOutput.Input office) {}
+    public record PrototypeChoice(UUID id, String title, int number, String requirement, int requirementVersion) {}
+    private record Approved(UUID id, String artifactId, int number) {}
     public record OfficeDraft(OfficeOutput.Input input, UUID template, List<UUID> documents, UUID model, List<SkillHub.Ref> skills,
                               String source, Integer sourceVersion) {}
     public record Revision(UUID id, String kind, String artifactId, UUID baseId, String feedback, String status, Integer number,

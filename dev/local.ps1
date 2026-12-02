@@ -340,10 +340,10 @@ function Test-WorkspaceModels {
     Wait-Api
     Wait-Web
     Write-Host '[OK] PostgreSQL, API and web workspace'
-    if (Test-Port $ports.cache) { Write-Host '[OK] Cache' }
+    if (!(Test-Port $ports.cache)) { throw 'The cache port is not responding.' }
+    Write-Host '[OK] Cache'
     if (!(Test-Port $ports.renderer)) { throw 'The delivery renderer is not running.' }
     Write-Host '[OK] Delivery renderer'
-    else { throw 'The cache port is not responding.' }
     $credentials = Get-Content -LiteralPath $databaseFile -Raw | ConvertFrom-Json
     $selection = @'
 SELECT COALESCE(jsonb_agg(jsonb_build_object('tenant', c.tenant_id, 'name', m->>'name', 'kind', m->>'kind',

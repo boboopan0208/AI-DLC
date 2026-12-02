@@ -14,11 +14,12 @@ RUN node --max-old-space-size=6144 node_modules/vite/bin/vite.js build --mode dl
 
 FROM node:24-bookworm-slim AS renderer
 WORKDIR /opt/dlc-render
+RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-noto-cjk && rm -rf /var/lib/apt/lists/*
 COPY platform/render/package.json platform/render/package-lock.json ./
 COPY platform/render/vendor ./vendor
 RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund
-COPY platform/render/server.mjs platform/render/prototype.mjs platform/render/deck.mjs ./
-ENV DLC_RENDER_BIND=0.0.0.0 DLC_RENDER_PORT=49158
+COPY platform/render/server.mjs platform/render/prototype.mjs platform/render/prototype-state.mjs platform/render/prototype-capture.mjs platform/render/deck.mjs ./
+ENV DLC_RENDER_BIND=0.0.0.0 DLC_RENDER_PORT=49158 DLC_RENDER_CHROMIUM_NO_SANDBOX=1
 USER node
 CMD ["node", "server.mjs"]
 

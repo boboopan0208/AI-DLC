@@ -34,10 +34,20 @@ public class DeliveryRenderer {
 
     byte[] html(String title, String source, JsonNode value, PrototypeStyle style) {
         if (!enabled()) return ArtifactFiles.html(title, source, value, style);
+        return render("html", prototype(title, source, value, style), null);
+    }
+
+    byte[] snapshot(String title, String key, JsonNode value, PrototypeStyle style) {
+        var payload = new LinkedHashMap<>(prototype(title, "定稿原型", value, style));
+        payload.put("screen", key);
+        return render("snapshot", payload, null);
+    }
+
+    private static Map<String, Object> prototype(String title, String source, JsonNode value, PrototypeStyle style) {
         var colors = style.theme();
-        return render("html", Map.of("title", title, "source", source, "screens", value.path("screens"), "style", style,
+        return Map.of("title", title, "source", source, "screens", value.path("screens"), "datasets", value.path("datasets"), "style", style,
                 "theme", Map.of("primary", colors.primary(), "secondary", colors.secondary(), "background", colors.background(),
-                        "dark", style.dark(), "onAccent", style.textOnAccent())), null);
+                        "dark", style.dark(), "onAccent", style.textOnAccent()));
     }
 
     void checkTemplate(Path file, JsonNode mapping) throws IOException {
@@ -75,7 +85,8 @@ public class DeliveryRenderer {
                     .header("Content-Type", template == null ? "application/json" : "application/octet-stream").POST(publisher).build(),
                     HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode() == 413) throw new ServiceException(400, "渲染内容超过交付渲染服务的处理上限。");
-            if (response.statusCode() == 422) throw new ServiceException(400, "渲染校验失败。请检查样板页编号、内容槽位和模板格式。");
+            if (response.statusCode() == 422) throw new ServiceException(400, "snapshot".equals(operation)
+                    ? "原型截图失败。请检查渲染服务的 Chromium 和原型页面。" : "渲染校验失败。请检查样板页编号、内容槽位和模板格式。");
             if (response.statusCode() != 200 || response.body().length == 0
                     || (!"pptx".equals(operation) && response.body().length > 32 * 1024 * 1024)) {
                 throw new ServiceException(503, "渲染服务未返回有效文件，请检查服务状态。");

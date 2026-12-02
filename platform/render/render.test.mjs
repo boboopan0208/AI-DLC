@@ -5,6 +5,25 @@ import PptxGenJS from 'pptxgenjs'
 import JSZip from 'jszip'
 import { checkMapping, presentation } from './deck.mjs'
 import { prototypeHtml } from './prototype.mjs'
+import { applyChanges } from './prototype-state.mjs'
+
+test('prototype mutations read form values and roll back unsuccessful batches', () => {
+  const data = { requests: [{ id: 'r1', status: '待处理' }], orders: [] }
+  const changes = [
+    { dataset: 'orders', operation: 'create', values: { summary: { field: '说明' } } },
+    { dataset: 'requests', operation: 'update', expect: { status: '待处理' },
+      values: { status: '已派工', order: { created: 'orders' }, summary: { previous: 'summary' } } }
+  ]
+  const fields = new Map([['说明', '检查照明']])
+  const select = { dataset: 'requests', id: 'r1' }
+  const next = applyChanges(data, changes, fields, select, () => 'w1')
+  assert.deepEqual(next, { requests: [{ id: 'r1', status: '已派工', order: 'w1', summary: '检查照明' }],
+    orders: [{ id: 'w1', summary: '检查照明' }] })
+  assert.deepEqual(data, { requests: [{ id: 'r1', status: '待处理' }], orders: [] })
+  assert.equal(applyChanges(next, changes, fields, select, () => 'w2'), null)
+  assert.equal(next.orders.length, 1)
+  assert.equal(applyChanges(data, changes, new Map(), select, () => 'w1'), null)
+})
 
 test('HTML is self-contained, renders only known controls, and escapes model output', async () => {
   const html = await prototypeHtml({
@@ -26,7 +45,9 @@ test('HTML is self-contained, renders only known controls, and escapes model out
   assert.match(html, /data-platform="mini-program"/)
   assert.match(html, /aria-label="页面目录"/)
   assert.match(html, /data-target="review"/)
-  assert.match(html, /type="text" required|\brequired type="text"/)
+  const field = html.match(/<input[^>]*data-field="货号"[^>]*>/)?.[0] ?? ''
+  assert.match(field, /\btype="text"/)
+  assert.match(field, /\brequired\b/)
   assert.match(html, /巡检服务/)
   assert.doesNotMatch(html, /data-target="outside"/)
 })
@@ -41,6 +62,18 @@ test('the built-in PowerPoint deck has a native cover and editable structured la
   assert.match(slide, /手工录入/)
   assert.match(slide, /自动化复核/)
   assert.match(slide, /<p:sp>/)
+})
+
+test('prototype rendering preserves all pages for single-screen and large prototypes', async () => {
+  for (const count of [1, 28]) {
+    const screens = Array.from({ length: count }, (_, index) => ({ key: `screen-${index + 1}`, name: `页面 ${index + 1}` }));
+    const html = await prototypeHtml({ title: '客户管理', source: '虚构需求', screens, theme: {}, style: { platform: 'mini-program' } });
+    assert.equal([...html.matchAll(/data-page="screen-\d+"/g)].length, count);
+    if (count > 1) {
+      assert.match(html, /aria-label="页面目录"/);
+      assert.match(html, /href="#screen-28"/);
+    }
+  }
 })
 
 async function styledTemplate() {

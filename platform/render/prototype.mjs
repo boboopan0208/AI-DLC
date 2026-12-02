@@ -1,13 +1,70 @@
 import { createHash } from 'node:crypto'
 import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
+import { applyChanges } from './prototype-state.mjs'
 
 const interaction = `(() => {
+  const applyChanges = (${applyChanges.toString()});
   const pages = [...document.querySelectorAll('[data-page]')];
   const history = [];
   const status = document.querySelector('[role=status]');
   const back = document.querySelector('[data-back]');
+  const feedback = document.querySelector('[data-feedback]');
+  let datasets = JSON.parse(document.body.dataset.records || '{}');
+  let selection;
+  let serial = 0;
   let current;
+  const node = (tag, text) => {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    return element;
+  };
+  const filter = input => {
+    const section = input.closest('.table');
+    const value = input.value.trim().toLowerCase();
+    let found = false;
+    section.querySelectorAll('tbody tr').forEach(row => {
+      row.hidden = !row.textContent.toLowerCase().includes(value);
+      found ||= !row.hidden;
+    });
+    section.querySelector('.filter-empty').hidden = found;
+  };
+  function refresh() {
+    document.querySelectorAll('[data-table]').forEach(table => {
+      const names = JSON.parse(table.dataset.table || '[]');
+      const keys = JSON.parse(table.dataset.keys || '[]');
+      const source = table.dataset.dataset;
+      const rows = (datasets[source] || []).map(record => {
+        const row = node('tr', '');
+        keys.forEach((key, index) => {
+          const cell = node('td', Object.hasOwn(record, key) ? record[key] : '');
+          cell.dataset.column = names[index];
+          row.append(cell);
+        });
+        const cell = node('td', ''); cell.dataset.column = '操作';
+        const button = node('button', '选中'); button.type = 'button';
+        button.dataset.record = record.id; button.dataset.entity = source;
+        button.setAttribute('aria-pressed', String(selection?.dataset === source && selection?.id === record.id));
+        cell.append(button); row.append(cell);
+        return row;
+      });
+      table.querySelector('tbody').replaceChildren(...rows);
+      filter(table.querySelector('[data-filter]'));
+    });
+    document.querySelectorAll('[data-chart]').forEach(chart => {
+      const rows = datasets[chart.dataset.dataset] || [];
+      const values = rows.map(item => Math.max(0, Number(item[chart.dataset.value]) || 0));
+      const maximum = Math.max(1, ...values);
+      chart.replaceChildren(...rows.map((row, index) => {
+        const line = node('div', ''); line.className = 'chart-row';
+        const marker = node('meter', ''); marker.max = maximum; marker.value = values[index];
+        const title = row[chart.dataset.category] || row.id;
+        marker.setAttribute('aria-label', title);
+        line.append(node('span', title), marker, node('strong', values[index]));
+        return line;
+      }));
+    });
+  }
   function show(key, remember = true) {
     const page = pages.find(item => item.dataset.page === key);
     if (!page || page === current) return;
@@ -23,28 +80,41 @@ const interaction = `(() => {
     window.scrollTo(0, 0);
   }
   document.addEventListener('click', event => {
-    const jump = event.target.closest('[data-target]');
+    const picked = event.target.closest('[data-record]');
+    if (picked) {
+      selection = { dataset: picked.dataset.entity, id: picked.dataset.record };
+      document.querySelectorAll('[data-record]').forEach(item => item.setAttribute('aria-pressed',
+        String(item.dataset.entity === selection.dataset && item.dataset.record === selection.id)));
+      feedback.textContent = '已选中记录 ' + selection.id;
+      return;
+    }
+    const jump = event.target.closest('[data-target], [data-changes]');
     if (!jump) return;
     event.preventDefault();
     const form = jump.closest('form');
     if (form && !form.reportValidity()) return;
-    show(jump.dataset.target);
+    if (jump.dataset.changes) {
+      const fields = new Map([...form.querySelectorAll('[data-field]')].map(input => [input.dataset.field,
+        input.type === 'checkbox' ? String(input.checked) : input.value]));
+      const next = applyChanges(datasets, JSON.parse(jump.dataset.changes), fields, selection, rows => {
+        let id;
+        do { id = 'demo-' + (++serial); } while (rows.some(row => row.id === id));
+        return id;
+      });
+      if (!next) { feedback.textContent = '当前记录或状态不符合操作条件，请先选中记录并检查表单。'; return; }
+      datasets = next; refresh();
+      feedback.textContent = '操作成功 · 已更新演示数据';
+    } else feedback.textContent = '';
+    if (jump.dataset.target) show(jump.dataset.target);
     const directory = jump.closest('details');
     if (directory) directory.open = false;
   });
   document.addEventListener('submit', event => event.preventDefault());
   back?.addEventListener('click', () => show(history.pop(), false));
-  document.querySelectorAll('[data-filter]').forEach(input => input.addEventListener('input', () => {
-    const section = input.closest('.table');
-    const value = input.value.trim().toLowerCase();
-    let found = false;
-    section.querySelectorAll('tbody tr').forEach(row => {
-      row.hidden = !row.textContent.toLowerCase().includes(value);
-      found ||= !row.hidden;
-    });
-    section.querySelector('.filter-empty').hidden = found;
-  }));
-  show(pages[0]?.dataset.page, false);
+  document.querySelectorAll('[data-filter]').forEach(input => input.addEventListener('input', () => filter(input)));
+  refresh();
+  const initial = location.hash.slice(1);
+  show(pages.some(page => page.dataset.page === initial) ? initial : pages[0]?.dataset.page, false);
 })();`
 
 const styles = `
@@ -74,6 +144,12 @@ button{font:inherit;padding:8px 13px;border-radius:8px;border:1px solid var(--ed
 .mobile nav a{padding:6px;font-size:13px;text-align:center}
 .mobile .page-directory nav{position:absolute;right:4px;top:46px;min-width:170px;border:1px solid var(--edge);border-radius:8px}
 @media(max-width:680px){.desktop .layout{display:block}.desktop nav{display:flex;overflow:auto}.desktop main{padding:14px}.desktop .components,.desktop .fields{grid-template-columns:1fr}}
+.nav-group{margin:14px 0 0;padding-inline:10px;color:var(--muted);font-size:12px;font-weight:700}.nav-group:first-child{margin-top:0}
+[data-feedback]{margin:0 0 14px;padding:10px 12px;border-left:3px solid var(--accent);background:var(--card);color:var(--text)}[data-feedback]:empty{display:none}
+button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);font-weight:700}
+.chart-row{display:grid;grid-template-columns:minmax(65px,1fr) minmax(90px,3fr) auto;gap:12px;align-items:center;padding:.35rem 0}.chart-row meter{width:100%;height:16px;accent-color:var(--accent)}
+[data-layout=dialog] form,[data-layout=drawer] form{box-shadow:0 12px 30px #16294b20;border-top:3px solid var(--accent);max-width:850px}
+[data-layout=drawer] form{margin-inline-start:auto}[data-layout=dashboard] .stats{grid-column:1/-1}
 `
 
 const list = value => Array.isArray(value) ? value : []
@@ -82,36 +158,42 @@ const elementTypes = new Set(['text', 'number', 'date', 'email', 'tel', 'passwor
 const hex = (value, fallback) => /^#[\da-f]{6}$/i.test(value ?? '') ? value : fallback
 
 function fieldView(field) {
+  const attrs = { ...required(field), 'data-field': field.label }
   const input = field.type === 'select'
-    ? h('select', required(field), [h('option', { value: '' }, '请选择'), ...list(field.options).map(option => h('option', {}, option))])
+    ? h('select', attrs, [h('option', { value: '' }, '请选择'), ...list(field.options).map(option => h('option', {}, option))])
     : field.type === 'textarea'
-      ? h('textarea', required(field))
-      : h('input', { ...required(field), type: elementTypes.has(field.type) ? field.type : 'text' })
+      ? h('textarea', attrs)
+      : h('input', { ...attrs, type: field.type === 'checkbox' ? 'checkbox' : elementTypes.has(field.type) ? field.type : 'text' })
   return h('label', {}, [field.label, input])
 }
 
 function blockView(block) {
+  if (block.type === 'chart') return h('div', { class: 'block' }, [h('h3', {}, block.title),
+    h('div', { 'data-chart': '', 'data-dataset': block.dataset, 'data-category': block.category, 'data-value': block.value })])
   const type = ['table', 'steps', 'stats', 'list', 'card', 'status'].includes(block.type) ? block.type : 'list'
+  const bound = type === 'table' && block.dataset
   const content = type === 'table' ? [
     h('label', { class: 'filter' }, ['筛选记录', h('input', { type: 'search', 'data-filter': '' })]),
     h('div', { class: 'table-wrap' }, [h('table', {}, [
-      h('thead', {}, [h('tr', {}, list(block.columns).map(column => h('th', { scope: 'col' }, column)))]),
+      h('thead', {}, [h('tr', {}, [...list(block.columns), ...(bound ? ['操作'] : [])].map(column => h('th', { scope: 'col' }, column)))]),
       h('tbody', {}, list(block.rows).map(row => h('tr', {}, list(row).map((cell, index) =>
         h('td', { 'data-column': list(block.columns)[index] }, cell)))))
     ])]),
     h('p', { class: 'filter-empty', hidden: Boolean(block.rows?.length) }, '暂无匹配记录')
   ] : [h(type === 'steps' ? 'ol' : 'ul', {}, list(block.items).map(item =>
     h('li', {}, [h('strong', {}, item.label), h('span', {}, item.value)])))]
-  return h('div', { class: ['block', type] }, [h('h3', {}, block.title), ...content])
+  return h('div', { class: ['block', type], ...(bound ? { 'data-table': JSON.stringify(block.columns),
+    'data-keys': JSON.stringify(block.columnKeys), 'data-dataset': block.dataset } : {}) }, [h('h3', {}, block.title), ...content])
 }
 
-export async function prototypeHtml({ title, source, screens, theme, style }) {
-  if (!Array.isArray(screens) || !screens.length || screens.length > 20) throw new Error('No valid prototype pages')
+export async function prototypeHtml({ title, source, screens, datasets, theme, style }) {
+  if (!Array.isArray(screens) || !screens.length) throw new Error('No valid prototype pages')
   const mobile = style.platform === 'mini-program'
   const ids = new Set(screens.map(screen => screen.key))
   const menu = mobile ? screens.filter(screen => screen.navigation).slice(0, 4) : screens
-  const nav = (items, label) => h('nav', { 'aria-label': label }, items.map(page =>
-    h('a', { href: '#' + page.key, 'data-target': page.key }, page.name)))
+  const nav = (items, label) => h('nav', { 'aria-label': label }, items.flatMap((page, index) => [
+    !mobile && page.group && page.group !== items[index - 1]?.group ? h('p', { class: 'nav-group' }, page.group) : null,
+    h('a', { href: '#' + page.key, 'data-target': page.key }, page.name)]))
   const reachable = new Set([screens[0].key, ...menu.map(screen => screen.key)])
   for (let size = 0; size !== reachable.size;) {
     size = reachable.size
@@ -120,7 +202,8 @@ export async function prototypeHtml({ title, source, screens, theme, style }) {
     }
   }
   const app = createSSRApp({ render: () => h('body', {
-    class: mobile ? 'mobile' : 'desktop', 'data-platform': style.platform, 'data-preset': style.preset, 'data-palette': style.palette
+    class: mobile ? 'mobile' : 'desktop', 'data-platform': style.platform, 'data-preset': style.preset, 'data-palette': style.palette,
+    'data-records': JSON.stringify(datasets ?? {})
   }, [
     h('header', {}, [
       mobile ? h('button', { type: 'button', 'data-back': '', disabled: true }, '返回') : null,
@@ -131,15 +214,16 @@ export async function prototypeHtml({ title, source, screens, theme, style }) {
     ]),
     h('div', { class: 'layout' }, [
       menu.length ? nav(menu, '原型页面') : null,
-      h('main', {}, [h('p', { class: 'sr', role: 'status' }),
-        ...screens.map(screen => h('section', { hidden: true, 'data-page': screen.key }, [
+      h('main', {}, [h('p', { class: 'sr', role: 'status' }), h('p', { 'data-feedback': '', 'aria-live': 'polite' }),
+        ...screens.map(screen => h('section', { hidden: true, 'data-page': screen.key, 'data-layout': screen.layout || undefined }, [
           h('h2', { tabindex: -1 }, screen.name), h('p', { class: 'details' }, screen.description),
           h('div', { class: 'components' }, list(screen.blocks).map(blockView)),
           h('form', {}, [h('div', { class: 'fields' }, list(screen.fields).map(fieldView)),
             h('div', { class: 'actions' }, list(screen.actions).map(action => {
               const linked = ids.has(action.target)
-              return h('button', { type: 'button', disabled: !linked, 'data-target': linked ? action.target : undefined },
-                linked ? action.label : action.label + '（待连接）')
+              const mutates = list(action.mutations).length > 0
+              return h('button', { type: 'button', disabled: !linked && !mutates, 'data-target': linked ? action.target : undefined,
+                'data-changes': mutates ? JSON.stringify(action.mutations) : undefined }, linked || mutates ? action.label : action.label + '（待连接）')
             }))])
         ]))
       ])

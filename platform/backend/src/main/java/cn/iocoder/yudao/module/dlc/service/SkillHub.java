@@ -31,7 +31,9 @@ public class SkillHub {
             seed("00000000-0000-4000-8000-000000000002", "小程序设计规范", "围绕手机端核心任务安排页面和交互。", "prototype",
                     "优先呈现首要任务，减少重复输入。补齐空白、校验失败、等待及提交成功状态，业务允许返回或重试时提供清晰入口。遵守所选终端和样式。"),
             seed("00000000-0000-4000-8000-000000000003", "项目计划拆解", "按业务交付物和验证节点拆分任务。", "plan",
-                    "从交付物倒推里程碑。任务名称包含动作和交付物，负责人使用已有项目角色，安排联调、验收及必要的缓冲，所有日期落在任务要求的范围内。"));
+                    "从交付物倒推里程碑。任务名称包含动作和交付物，负责人使用已有项目角色，安排联调、验收及必要的缓冲，所有日期落在任务要求的范围内。"),
+            seed(DeliveryPresets.PROTOTYPE_SKILL, "通用高保真原型设计", "按业务实体、操作与状态组织各行业原型。", "prototype", DeliveryPresets.PROTOTYPE_RULES),
+            seed(DeliveryPresets.SLIDES_SKILL, "售前演示 PPT 设计", "从定稿原型与需求提炼逐页演示方案。", "proposal", DeliveryPresets.SLIDES_RULES));
 
     private final JdbcClient jdbc;
 

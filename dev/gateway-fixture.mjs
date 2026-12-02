@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
+import { prototypeSkillFixture } from './prototype-skill-fixture.mjs';
 
 const calls = [];
 const transientFailures = new Map();
@@ -51,10 +52,13 @@ export function fixtureAnswer(input, model, embedding) {
   if (model === 'kimi-k3.1-pro' && input.messages[1].content === 'DLC connection test' && input.reasoning_effort !== 'low') {
     return [400, { error: { message: 'Expected a low-effort Kimi probe' } }];
   }
-  if (/你负责润色(?:需求文档|售前方案)的一个区块/.test(instruction)) {
+  if (/润色(?:需求文档|售前方案)区块|起草售前方案区块/.test(instruction)) {
     const context = JSON.parse(input.messages[1].content);
-    if (Object.keys(context).sort().join(',') !== 'section,text' || typeof context.text !== 'string') return [400, {}];
-    return [200, { choices: [{ finish_reason: 'stop', message: { content: `润色建议：${context.text}` } }],
+    const source = context.text || context.notes || context.requirement?.fields?.goal;
+    if (typeof source !== 'string') return [400, {}];
+    const result = model.startsWith('fixture-polish-identical-') ? source
+      : model.startsWith('fixture-polish-facts-') ? '保留 20 天记录。' : `润色建议：${source}`;
+    return [200, { choices: [{ finish_reason: 'stop', message: { content: result } }],
       usage: { prompt_tokens: 100, completion_tokens: 40 } }];
   }
   if (instruction.includes('只根据提供的资料回答问题')) {
@@ -105,12 +109,25 @@ export function fixtureAnswer(input, model, embedding) {
     if (task.finalRequirement) content.sections[0].text += ' ' + task.finalRequirement.fields.goal;
     if (task.document?.outline) content.sections[0].text += ' ' + task.document.outline;
     if (task.document?.approach) content.sections[0].text += ' ' + task.document.approach;
+    if (model.startsWith('fixture-high-fidelity-')) {
+      if (!task.confirmedPrototype?.pages?.find(page => page.key === 'approval')
+          || !fileContext.skills?.some(skill => skill.name === '售前演示 PPT 设计')) {
+        return [400, { error: { code: 'missing-prototype-or-slide-skill' } }];
+      }
+      content.sections[0].screen = 'approval';
+    }
+  }
+  if (content.screens && model.startsWith('fixture-high-fidelity-')) {
+    if (!instruction.includes('datasets') || !fileContext.skills?.some(skill => skill.name === '通用高保真原型设计')) {
+      return [400, { error: { code: 'missing-prototype-skill' } }];
+    }
+    Object.assign(content, prototypeSkillFixture(model.includes('-facilities-')));
   }
   if (content.screens) {
     const entry = content.screens[0];
     entry.navigation = true;
     content.screens[1].navigation = true;
-    entry.blocks = instruction.includes('手机小程序') ? [{
+    entry.blocks ??= instruction.includes('手机小程序') ? [{
       type: instruction.includes('手机小程序的办理流程') ? 'steps' : 'list',
       title: '采购办理进度', items: [{ label: '录入采购', value: '输入采购需求后提交复核。' }]
     }] : [{ type: 'table', title: '采购清单', columns: ['单号', '状态'], rows: [['CG-001', '待审核'], ['CG-002', '已完成']] }];
@@ -131,6 +148,20 @@ export function fixtureAnswer(input, model, embedding) {
   }
   let finish = 'stop';
   let rendered = JSON.stringify(content);
+  if (model.startsWith('fixture-prototype-page-count-') || model.startsWith('fixture-prototype-timeout-')) {
+    const timeoutCase = model.startsWith('fixture-prototype-timeout-');
+    if (!content.screens || (timeoutCase && input.timeout !== 360)) {
+      return [400, { error: { code: 'fixture-prototype-request' } }];
+    }
+    if (timeoutCase && !instruction.includes('上次模型调用超时')) return [504, { error: { code: 'fixture-timeout' } }];
+    const count = model.startsWith('fixture-prototype-page-count-single-') ? 1 : 28;
+    const screens = Array.from({ length: count }, (_, index) => ({
+      key: `crm-${index + 1}`, name: `CRM 页面 ${index + 1}`, description: '虚构客户管理流程',
+      fields: index === 0 ? Array.from({ length: 12 }, (_, field) => ({ label: `客户字段 ${field + 1}`, type: 'text' })) : [],
+      actions: index === 0 && count > 1 ? Array.from({ length: 7 }, (_, action) => ({ label: `查看项目 ${action + 1}`, target: `crm-${count - action}` })) : []
+    }));
+    rendered = JSON.stringify({ screens });
+  }
   if (model.startsWith('fixture-prototype-variants-')) {
     rendered = '以下是原型：\n' + '```json\n' + `{"pages":[
       {"id":"采购_录入","title":"录入采购","body":"第一行
@@ -193,7 +224,7 @@ function projectPlan(task) {
 export async function listen({ port, host = '127.0.0.1', stub = false, key = '', onRegister, onUpdate, forwardChat, providerKey }) {
   const routes = new Map();
   const server = createServer(async (request, response) => {
-    const send = (status, body) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    const send = (status, body, headers = {}) => response.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify(body));
     if (request.url === '/calls') return send(200, calls);
     if (stub && request.headers.authorization !== `Bearer ${key}`) return send(401, {});
     if (providerKey && request.headers.authorization !== `Bearer ${providerKey}`) return send(401, {});
@@ -221,8 +252,7 @@ export async function listen({ port, host = '127.0.0.1', stub = false, key = '',
     if (!model) return send(404, {});
     if (request.url === '/v1/chat/completions' && forwardChat) {
       try {
-        const [status, result] = await forwardChat(model, data);
-        return send(status, result);
+        return send(...await forwardChat(model, data));
       } catch {
         return send(502, { error: { code: 'fixture-forward-failed' } });
       }

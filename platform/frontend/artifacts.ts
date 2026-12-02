@@ -41,8 +41,8 @@ export const enqueueDelivery = (project: number, data: object[]) =>
   request.post<ArtifactRevision[]>({ url: url(project) + '/delivery', data })
 export const enqueuePrototypePair = (project: number, data: object[]) =>
   request.post<ArtifactRevision[]>({ url: `${url(project)}/prototype-pair`, data })
-export const retryArtifact = (project: number, id: string, allowCloud: boolean) =>
-  request.post<ArtifactRevision>({ url: `${url(project)}/${id}/retry`, params: { allowCloud } })
+export const retryArtifact = (project: number, id: string, allowCloud: boolean, model?: string) =>
+  request.post<ArtifactRevision>({ url: `${url(project)}/${id}/retry`, params: { allowCloud, model } })
 export const publishArtifact = (project: number, id: string) => request.post<number>({ url: `${url(project)}/${id}/publish` })
 export const readPrd = (project: number, id: string) => request.get<Record<string, string>>({ url: `${url(project)}/${id}/content` })
 export const artifactFile = (project: number, id: string) => `${url(project)}/${id}/file`

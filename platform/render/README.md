@@ -2,7 +2,7 @@
 
 渲染服务在同一个项目内维护。Spring Boot 校验结构化内容和项目权限，通过内网接口调用渲染服务。服务接收渲染所需的数据和模板，返回可离线使用的 HTML 或可编辑的 PPTX。文件和版本记录由平台保存。
 
-- `prototype.mjs` 使用 Vue 服务端组件生成 HTML，内置桌面和小程序模板以及页面跳转、表单校验和表格筛选。
+- `prototype.mjs` 使用 Vue 服务端组件生成 HTML，内置桌面和小程序版式。通用高保真原型技能可绑定共享演示数据，应用内的表单和审批可联动更新列表与图表。重新打开文件会恢复初始演示数据。
 - `deck.mjs` 使用 PptxGenJS 生成内置版式，用 pptx-automizer 克隆企业样板页并填充具名文本槽位。
 - `vendor/` 保存版本固定的三个 npm 发行包。Vue、PptxGenJS 和 pptx-automizer 采用 MIT 许可，许可证随发行包提供。间接依赖由 `package-lock.json` 锁定。
 
@@ -14,6 +14,8 @@ npm --prefix platform/render test
 ```
 
 Windows 本地启动脚本会启动本机渲染进程。容器部署使用 Compose 的内部网络，渲染端口由 API 访问。
+
+售前演示 PPT 可以引用当前项目已定稿的原型版本。确认导出时，渲染服务用本地 Chromium 捕捉所选页面并附到演示文稿，方案文本保留为可编辑对象。Windows 支持常见安装路径下的 Chrome 或 Edge，容器镜像包含 Chromium。可设置 `DLC_RENDER_CHROMIUM` 指定可执行文件路径。
 
 ## 登记企业 PPT 样板页
 

@@ -49,9 +49,10 @@ final class PrototypeOutput {
 
     static JsonNode normalize(JsonNode value) {
         var screens = value.isArray() ? value : first(value, "screens", "pages");
-        if (!screens.isArray() || screens.size() < 2 || screens.size() > 12) {
-            throw invalid("screens 必须有 2 到 12 个页面");
+        if (!screens.isArray() || screens.isEmpty()) {
+            throw invalid("screens 必须包含至少一个页面");
         }
+        var datasets = PrototypeData.datasets(value.path("datasets"));
         var pages = new ArrayList<Page>();
         var names = new HashMap<String, String>();
         var keys = new HashSet<String>();
@@ -76,11 +77,11 @@ final class PrototypeOutput {
         var result = new ArrayList<Map<String, Object>>();
         for (var page : pages) {
             var screen = page.node();
-            var fields = collection(first(screen, "fields", "inputs"), 10, "输入字段");
-            var actions = collection(first(screen, "actions", "buttons"), 6, "页面操作");
+            var fields = collection(first(screen, "fields", "inputs"), "输入字段");
+            var actions = collection(first(screen, "actions", "buttons"), "页面操作");
             var cleanFields = new ArrayList<Map<String, Object>>();
             for (var field : fields) cleanFields.add(field(field));
-            var cleanActions = new ArrayList<Map<String, String>>();
+            var cleanActions = new ArrayList<Map<String, Object>>();
             for (var action : actions) {
                 String name = label(first(action, "label", "name", "title", "text"), 45);
                 if (name.isEmpty()) continue;
@@ -88,18 +89,22 @@ final class PrototypeOutput {
                 if (targetNode.isObject()) targetNode = first(targetNode, "key", "id", "name");
                 String target = label(targetNode, 160).replaceFirst("^#", "");
                 String destination = originalIds.getOrDefault(target, keys.contains(target) ? target : names.getOrDefault(target, ""));
-                cleanActions.add(Map.of("label", name, "target", destination));
+                var changes = PrototypeData.mutations(action.path("mutations"), datasets.keySet());
+                cleanActions.add(changes.isEmpty() ? Map.of("label", name, "target", destination)
+                        : Map.of("label", name, "target", destination, "mutations", changes));
             }
             String description = label(first(screen, "description", "body", "summary"), 2400);
-            var blocks = blocks(screen.path("blocks"));
+            var blocks = blocks(screen.path("blocks"), datasets.keySet());
             if (description.isEmpty() && cleanFields.isEmpty() && blocks.isEmpty()
-                    && cleanActions.stream().noneMatch(action -> !action.get("target").isEmpty())) {
+                    && cleanActions.stream().noneMatch(action -> !"".equals(action.get("target")) || action.containsKey("mutations"))) {
                 throw invalid("页面缺少正文、控件或可用的展示内容");
             }
+            String layout = label(screen.path("layout"), 20);
             result.add(Map.of("key", page.key(), "name", page.name(), "description", description, "fields", cleanFields,
-                    "actions", cleanActions, "navigation", booleanValue(screen.path("navigation")), "blocks", blocks));
+                    "actions", cleanActions, "navigation", booleanValue(screen.path("navigation")), "blocks", blocks,
+                    "group", label(screen.path("group"), 50), "layout", Set.of("dashboard", "list", "detail", "form", "dialog", "drawer", "workflow").contains(layout) ? layout : ""));
         }
-        return JsonUtils.parseObject(JsonUtils.toJsonString(Map.of("screens", result)), JsonNode.class);
+        return JsonUtils.parseObject(JsonUtils.toJsonString(Map.of("screens", result, "datasets", datasets)), JsonNode.class);
     }
 
     private static void addAlias(Map<String, String> aliases, String alias, String key) {
@@ -120,7 +125,7 @@ final class PrototypeOutput {
         if (!FIELD_TYPES.contains(type)) throw invalid("输入控件类型不受支持");
         var options = new ArrayList<String>();
         if ("select".equals(type)) {
-            for (var option : collection(field.path("options"), 8, "下拉选项")) {
+            for (var option : collection(field.path("options"), "下拉选项")) {
                 String value = label(option.isObject() ? first(option, "label", "name", "value") : option, 65);
                 if (!value.isEmpty() && !options.contains(value)) options.add(value);
             }
@@ -129,7 +134,7 @@ final class PrototypeOutput {
         return Map.of("label", name, "type", type, "required", booleanValue(field.path("required")), "options", options);
     }
 
-    private static List<Map<String, Object>> blocks(JsonNode blocks) {
+    private static List<Map<String, Object>> blocks(JsonNode blocks, Set<String> datasets) {
         var result = new ArrayList<Map<String, Object>>();
         if (!blocks.isArray()) return result;
         for (var block : blocks) {
@@ -137,7 +142,8 @@ final class PrototypeOutput {
             String title = label(first(block, "title", "name"), 80);
             if (title.isEmpty()) continue;
             var cleaned = switch (type) {
-                case "table" -> table(block, title);
+                case "table" -> datasets.contains(block.path("dataset").asText()) ? boundTable(block, title) : table(block, title);
+                case "chart" -> chart(block, title, datasets);
                 case "list", "stats", "steps" -> items(block, type, title);
                 case "card", "cards" -> items(block, "list", title);
                 default -> Map.<String, Object>of();
@@ -146,6 +152,25 @@ final class PrototypeOutput {
             if (result.size() == 5) break;
         }
         return result;
+    }
+
+    private static Map<String, Object> boundTable(JsonNode block, String title) {
+        var names = new ArrayList<String>();
+        var keys = new ArrayList<String>();
+        for (var column : block.path("columns")) {
+            String key = column.path("key").asText();
+            String name = label(first(column, "label", "title"), 50);
+            if (!PrototypeData.key(key) || name.isBlank() || keys.contains(key)) continue;
+            keys.add(key);
+            names.add(name);
+        }
+        return names.isEmpty() ? Map.of() : Map.of("type", "table", "title", title, "dataset", block.path("dataset").asText(), "columns", names, "columnKeys", keys);
+    }
+
+    private static Map<String, Object> chart(JsonNode block, String title, Set<String> datasets) {
+        String dataset = block.path("dataset").asText(), category = block.path("category").asText(), value = block.path("value").asText();
+        return datasets.contains(dataset) && PrototypeData.key(category) && PrototypeData.key(value)
+                ? Map.of("type", "chart", "title", title, "dataset", dataset, "category", category, "value", value) : Map.of();
     }
 
     private static Map<String, Object> table(JsonNode block, String title) {
@@ -184,9 +209,9 @@ final class PrototypeOutput {
         return values.isEmpty() ? Map.of() : Map.of("type", type, "title", title, "items", values);
     }
 
-    private static Iterable<JsonNode> collection(JsonNode value, int limit, String name) {
+    private static Iterable<JsonNode> collection(JsonNode value, String name) {
         if (value.isMissingNode() || value.isNull()) return List.of();
-        if (!value.isArray() || value.size() > limit) throw invalid(name + "必须是数组且最多 " + limit + " 项");
+        if (!value.isArray()) throw invalid(name + "必须是数组");
         return value;
     }
 
@@ -202,8 +227,8 @@ final class PrototypeOutput {
         return value.isBoolean() ? value.asBoolean() : "true".equalsIgnoreCase(value.asText("").strip());
     }
 
-    private static String label(JsonNode value, int limit) {
-        if (!value.isTextual() && !value.isNumber()) return "";
+    static String label(JsonNode value, int limit) {
+        if (!value.isTextual() && !value.isNumber() && !value.isBoolean()) return "";
         String text = value.asText().replace("\u0000", "").strip();
         int length = text.codePointCount(0, text.length());
         return length > limit ? text.substring(0, text.offsetByCodePoints(0, limit)).stripTrailing() : text;

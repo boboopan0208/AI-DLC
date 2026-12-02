@@ -56,7 +56,7 @@
           </div>
         </div>
       </el-form-item>
-      <GenerationOptions v-model:choice="choice" :options="generation" :require-template="!!regenerating || !!references.length" />
+      <GenerationOptions v-model:choice="choice" :options="generation" :require-template="!!regenerating || !!references.length" allow-fallback />
       <p v-if="target === 'pair'" class="dlc-muted">使用生成模板提交两个任务，分别保存小程序和企业后台的 HTML。</p>
       <div class="dlc-actions" style="justify-content: flex-end">
         <el-button :disabled="generating" @click="creating = false">取消</el-button>

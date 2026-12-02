@@ -72,28 +72,35 @@
         </div>
         <div v-if="kind !== 'operations'" class="dlc-fields">
           <el-form-item label="关联定稿需求">
-            <el-select :model-value="selectedSource?.id" filterable clearable placeholder="选择已定稿需求" aria-label="关联定稿需求"
+            <el-select :model-value="selectedSource?.id" :disabled="!!input.prototypeVersion" filterable clearable placeholder="选择已定稿需求" aria-label="关联定稿需求"
               class="dlc-form-wide" @change="selectRequirement">
               <el-option v-for="item in requirementOptions" :key="item.id" :label="item.title" :value="item.id" />
             </el-select>
           </el-form-item>
           <el-form-item v-if="selectedSource" label="需求定稿版本">
-            <el-select v-model="sourceId" aria-label="需求定稿版本" class="dlc-form-wide">
+            <el-select v-model="sourceId" :disabled="!!input.prototypeVersion" aria-label="需求定稿版本" class="dlc-form-wide">
               <el-option v-for="item in sourceOptions.filter(item => item.id === selectedSource?.id)" :key="sourceKey(item)"
                 :label="'v' + item.number + '.0'" :value="sourceKey(item)" />
             </el-select>
           </el-form-item>
         </div>
+        <el-form-item v-if="kind === 'proposal' && router.hasRoute('DlcPrototypes')" label="定稿原型">
+          <el-select :model-value="input.prototypeVersion" aria-label="定稿原型" clearable filterable placeholder="选择可演示的定稿原型"
+            @change="selectPrototype">
+            <el-option v-for="item in prototypes" :key="item.id" :value="item.id" :label="`${item.title} · v${item.number}`" />
+          </el-select>
+        </el-form-item>
         <el-form-item :label="notesLabel">
           <template #label><span class="office-field-label">{{ notesLabel }}
-            <ProposalPolish v-if="kind === 'proposal' && project" v-model="input.notes" :key="project.id" :project="project.id" field="notes" :label="notesLabel" />
+            <TextPolish v-if="kind === 'proposal' && project" v-model="input.notes" :key="project.id" :project="project.id" field="notes" :label="notesLabel" />
           </span></template>
           <el-input v-model="input.notes" :aria-label="notesLabel" type="textarea" :rows="4" maxlength="14000" />
         </el-form-item>
         <template v-if="kind === 'proposal'">
           <el-form-item v-for="field in proposalFields" :key="field.key" :label="field.label">
             <template #label><span class="office-field-label">{{ field.label }}
-              <ProposalPolish v-if="project" v-model="input[field.key]" :key="project.id" :project="project.id" :field="field.key" :label="field.label" />
+              <TextPolish v-if="project" v-model="input[field.key]" :key="project.id" :project="project.id" :field="field.key" :label="field.label"
+                :draft-source="{ text: input.notes, id: selectedSource?.id, number: selectedSource?.number }" />
             </span></template>
             <el-input v-model="input[field.key]" :aria-label="field.label" type="textarea" :rows="3" maxlength="10000" />
           </el-form-item>
@@ -186,6 +193,7 @@
 
     <el-dialog v-model="reviewOpen" :title="`${review?.title ?? ''} · v${review?.number ?? ''}`" width="min(840px, 94vw)">
       <section v-if="content && review" class="dlc-stack">
+        <p v-if="content.prototype" class="dlc-muted">来源原型 · {{ content.prototype.title }} · v{{ content.prototype.number }}</p>
         <dl v-if="Object.keys(content.metrics).length" class="dlc-fields">
           <div v-for="(value, key) in content.metrics" :key="key"><dt>{{ key }}</dt><dd>{{ value }}</dd></div>
         </dl>
@@ -208,11 +216,17 @@
           <section v-for="(section, i) in content.sections" :key="i">
             <el-form-item :label="`章节 ${i + 1}`"><el-input v-model="section.title" maxlength="100" /></el-form-item>
             <el-form-item label="正文"><el-input v-model="section.text" type="textarea" :rows="4" maxlength="2500" /></el-form-item>
+            <el-form-item v-if="content.prototype" label="演示页面">
+              <el-select v-model="section.screen" clearable placeholder="选择本节对应的原型画面">
+                <el-option v-for="page in content.prototype.pages" :key="page.key" :label="page.name" :value="page.key" />
+              </el-select>
+            </el-form-item>
           </section>
           <el-button type="primary" :loading="busy" native-type="submit">确认导出</el-button>
         </el-form>
         <section v-for="section in canConfirm ? [] : content.sections" :key="section.title">
           <h3>{{ section.title }}</h3><p class="dlc-office-text">{{ section.text }}</p>
+          <p v-if="section.screen" class="dlc-muted">演示页面 · {{ content.prototype?.pages.find(page => page.key === section.screen)?.name }}</p>
         </section>
         <ArtifactTrace v-if="project" :project="project.id" :kind="kind" :id="review.artifactId" :version-id="review.id" />
       </section>
@@ -229,10 +243,10 @@ import { generationOptions, generationRequest, mockChoice } from './ai'
 import type { GenerationChoice, GenerationOptions as Options } from './ai'
 import ArtifactTrace from './ArtifactTrace.vue'
 import GenerationOptions from './GenerationOptions.vue'
-import ProposalPolish from './ProposalPolish.vue'
+import TextPolish from './TextPolish.vue'
 import { artifactFile, artifactVersions, downloadArtifact, enqueue, versionsOf } from './artifacts'
 import type { ArtifactRevision } from './artifacts'
-import { businessNames, loadOffice, officeFormats, officeNames, officeState, personDays, validQuantity } from './office'
+import { approvedPrototypes, businessNames, loadOffice, officeFormats, officeNames, officeState, personDays, validQuantity } from './office'
 import type { BusinessKind, LayoutRef, OfficeContent, OfficeDraft, OfficeInput, OfficeOptions, QuoteEffort, QuoteRole } from './office'
 import { endpoint, requirementLink, sourceKey, sourceLabel, sources, upload, useCurrentProject } from './workspace'
 import type { Project, Source, View } from './workspace'
@@ -269,19 +283,33 @@ const base = ref<ArtifactRevision>()
 const review = ref<ArtifactRevision>()
 const content = ref<OfficeContent>()
 const choice = ref<GenerationChoice>(mockChoice())
+const prototypePreset = '3cc9109a-998f-43ea-ad1c-000000000007'
+const prototypes = ref<Awaited<ReturnType<typeof approvedPrototypes>>>([])
 const generation = ref<Options>()
 const office = ref<OfficeOptions>({ layouts: [], prices: [] })
 const formats = computed(() => officeFormats[kind.value])
 const emptyInput = (): OfficeInput => ({ title: '', format: formats.value[0], client: '', notes: '', industry: '', size: '', competitors: '',
   materials: [], quantities: [], tax: 0, discount: 0, metrics: {}, effort: [] })
 const input = ref(emptyInput())
+function selectPrototype(id?: string) {
+  input.value.prototypeVersion = id || undefined
+  const source = prototypes.value.find(item => item.id === id)
+  if (source) {
+    sourceId.value = `${source.requirement}:${source.requirementVersion}`
+    if (!input.value.title.trim()) input.value.title = `${source.title} · 售前方案`
+    if (generation.value?.templates.some(template => template.id === prototypePreset)) choice.value.template = prototypePreset
+  } else if (choice.value.template === prototypePreset) {
+    choice.value.template = matchedGeneration.value?.templates.find(template => template.id !== prototypePreset)?.id
+  }
+}
 const roles = ref<QuoteRole[]>([])
 const canEstimate = computed(() => selectedSource.value && choice.value.template && roles.value.length
   && roles.value.every(row => row.name.trim() && Number.isInteger(row.people) && row.people > 0)
   && new Set(roles.value.map(row => row.name.trim())).size === roles.value.length)
 const proposalFields = [{ key: 'outline', label: '方案大纲' }, { key: 'approach', label: '解决方案核心思路' }] as const
 const matchedGeneration = computed(() => generation.value && ({ ...generation.value,
-  templates: generation.value.templates.filter(template => !template.format || template.format === input.value.format) }))
+  templates: generation.value.templates.filter(template => (!template.format || template.format === input.value.format)
+    && (template.id !== prototypePreset || !!input.value.prototypeVersion)) }))
 const dates = ref<[string, string] | null>(null)
 const layoutKey = ref('')
 const layoutVersionKey = (item: LayoutRef) => `${item.id}:${item.version}`
@@ -307,6 +335,7 @@ const descriptions = { quote: '按企业目录核价，核对后导出 Excel 报
 const notesLabel = computed(() => kind.value === 'quote' ? '采购需求与服务说明' : kind.value === 'proposal' ? '客户需求与商机线索' : '运维过程记录')
 let requested = 0
 let openedLink = ''
+let openedPrototype = ''
 
 async function refresh() {
   const key = ++requested
@@ -332,6 +361,12 @@ watch([() => route.query.artifact, rows], ([id, entries]) => {
   const target = entries.find(row => row.id === id)
   if (target?.status === 'succeeded') { openedLink = id; void preview(target) }
 })
+watch([() => route.query.prototype, () => project.value?.id, kind, editable], ([id, projectId, purpose, allowed]) => {
+  if (!id) openedPrototype = ''
+  if (typeof id !== 'string' || !projectId || purpose !== 'proposal' || !allowed || openedPrototype === `${projectId}:${id}`) return
+  openedPrototype = `${projectId}:${id}`
+  void open()
+}, { immediate: true })
 watch(() => input.value.format, () => {
   if (!matchedGeneration.value?.templates.some(template => template.id === choice.value.template)) {
     choice.value.template = matchedGeneration.value?.templates[0]?.id
@@ -400,11 +435,13 @@ async function open(row?: ArtifactRevision) {
   if (!item || busy.value) return
   busy.value = true
   try {
-    const [available, options, draft] = await Promise.all([loadOffice(), generationOptions(item.id, purpose),
-      row ? request.get<OfficeDraft>({ url: `${artifactVersions(item.id)}/${row.id}/office` }) : Promise.resolve(undefined)])
+    const [available, options, draft, finalized] = await Promise.all([loadOffice(), generationOptions(item.id, purpose),
+      row ? request.get<OfficeDraft>({ url: `${artifactVersions(item.id)}/${row.id}/office` }) : Promise.resolve(undefined),
+      purpose === 'proposal' && router.hasRoute('DlcPrototypes') ? approvedPrototypes(item.id).catch(() => []) : Promise.resolve([])])
     if (item.id !== project.value?.id || purpose !== kind.value) return
     office.value = available
     generation.value = options
+    prototypes.value = finalized
     input.value = draft?.input ?? emptyInput()
     input.value.materials ??= []
     input.value.quantities ??= []
@@ -418,6 +455,7 @@ async function open(row?: ArtifactRevision) {
       template: availableTemplates.find(template => template.id === draft?.template)?.id ?? availableTemplates[0]?.id,
       model: options.models.find(model => model.id === draft?.model)?.id,
       documents: (draft?.documents ?? []).filter(id => options.documents.some(doc => doc.id === id)) }
+    if (!row && purpose === 'proposal' && typeof route.query.prototype === 'string') selectPrototype(route.query.prototype)
     feedback.value = row?.status === 'failed' ? row.feedback || '' : ''; files.value = []; fileKey.value++; base.value = row; dialog.value = true
   } catch { /* The request handler presents the error. */ }
   finally { busy.value = false }
@@ -438,7 +476,8 @@ async function submit() {
   busy.value = true
   try {
     const config = await generationRequest(purpose, matchedGeneration.value, choice.value, sourceInputs(), !!previous,
-      purpose === 'quote' && copy.effort?.length ? '本次还会发送工作包及角色人天。' : '')
+      copy.prototypeVersion ? '本次还会发送定稿原型的页面说明。'
+        : purpose === 'quote' && copy.effort?.length ? '本次还会发送工作包及角色人天。' : '')
     if (!config) return
     const attachments = await Promise.all(files.value.map(file => upload(item, file)))
     copy.materials = [...copy.materials, ...attachments.map(entry => entry.id)]
@@ -464,7 +503,7 @@ async function confirm() {
   busy.value = true
   try {
     const row = review.value
-    await request.post({ url: `${artifactVersions(item.id)}/${row.id}/office-confirm`, data: { sections: content.value.sections } })
+    await request.post({ url: `${artifactVersions(item.id)}/${row.id}/office-confirm`, data: { sections: content.value.sections }, timeout: 180000 })
     reviewOpen.value = false
     await refresh()
     await download(row, item.id)

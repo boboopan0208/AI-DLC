@@ -24,7 +24,7 @@ export interface SkillRef { id: string; version: number }
 export interface SkillChoice extends SkillRef { name: string; description: string; latest: boolean }
 export interface SkillStamp extends SkillRef { name: string }
 export interface ArtifactInfo { model: string; templateVersion: number; routeRevision: number; citations: Citation[]; skills?: SkillStamp[] }
-export interface GenerationOptions { templates: Pick<Template, 'id' | 'version' | 'name' | 'projectType' | 'industry' | 'complexity' | 'format'>[]; models: ModelChoice[]; documents: KnowledgeDocument[]; skills: SkillChoice[] }
+export interface GenerationOptions { templates: (Pick<Template, 'id' | 'version' | 'name' | 'projectType' | 'industry' | 'complexity' | 'format'> & { defaultSkill?: string })[]; models: ModelChoice[]; documents: KnowledgeDocument[]; skills: SkillChoice[] }
 export interface GenerationResult { id: string; model: string; routeRevision: number; templateVersion: number; value: Record<string, unknown>; citations: Citation[] }
 export interface UsageReport {
   summary: { runs: number; successes: number; adopted: number; searches: number; hits: number }
@@ -45,13 +45,13 @@ export function artifactInfo(project: number, kind: string, id: string, versionI
   return request.get<ArtifactInfo | null>({ url: `${ai}/projects/${project}/artifact`, params: { kind, id, versionId } })
 }
 
-export function polishSection(project: number, data: { requirement?: string; purpose?: 'proposal'; section: string; text: string; model?: string; allowCloud: boolean }) {
-  return request.post<{ text: string; model: string }>({ url: `${ai}/projects/${project}/polish`, timeout: 100000, data })
+export function polishSection(project: number, data: { requirement?: string; purpose?: 'proposal'; section: string; text: string; model?: string;
+  allowCloud: boolean; draft?: boolean; reference?: string; source?: string; sourceVersion?: number }) {
+  return request.post<{ text: string; model: string; changed: boolean }>({ url: `${ai}/projects/${project}/polish`, timeout: 100000, data })
 }
-export const numberTokens = (text: string) => (text.match(/[A-Za-z]*[-_]?\d+(?:[.,-]\d+)*%?/g) ?? []).sort().join('|')
 
 export interface ModelSelection { model?: string; cloud: boolean }
-export interface GenerationChoice extends ModelSelection { template?: string; documents: string[]; skills: SkillRef[] }
+export interface GenerationChoice extends ModelSelection { template?: string; documents: string[]; skills: SkillRef[]; fallbackModel?: string }
 export const mockChoice = (skills: SkillRef[] = []): GenerationChoice => ({ documents: [], cloud: false, skills })
 export const requirementOptions = [
   { key: 'projectType', label: '项目类型', values: ['企业应用', '数据平台', '移动应用', '其他'] },
@@ -59,8 +59,9 @@ export const requirementOptions = [
   { key: 'complexity', label: '文档复杂度', values: ['简版', '标准版', '详细版'] }
 ] as const
 
-export function confirmCloudUsage(content: string, model?: ModelChoice, extra = '') {
-  const destination = model ? `公网模型「${model.name}」` : '网关匹配的公网模型'
+export function confirmCloudUsage(content: string, model?: ModelChoice, extra = '', fallback?: ModelChoice) {
+  const named = [model, fallback].filter(item => item?.cloud).map(item => `「${item!.name}」`).join('或')
+  const destination = named ? `公网模型${named}` : '网关匹配的公网模型'
   return ElMessageBox.confirm(`本次操作可能将${content}发送至${destination}并产生用量。${extra}确认继续？`, '确认公网调用', {
     type: 'warning', confirmButtonText: '确认并继续', cancelButtonText: '取消', closeOnClickModal: false
   }).then(() => true, () => false)
@@ -71,17 +72,22 @@ export async function generationRequest(purpose: string, options: GenerationOpti
   const template = options?.templates.find(item => item.id === choice.template)
   if (!template) throw new Error('Template unavailable')
   const model = options?.models?.find(item => item.id === choice.model)
-  const allowCloud = choice.model ? Boolean(model?.cloud) : choice.cloud
+  const fallback = purpose === 'prototype' && model ? options?.models.find(item => item.id === choice.fallbackModel && item.id !== model.id) : undefined
+  const preset = options?.skills?.find(item => item.id === template.defaultSkill && item.latest)
+  const skills = preset && !choice.skills.some(item => item.id === preset.id)
+    ? [...choice.skills, { id: preset.id, version: preset.version }] : choice.skills
+  const allowCloud = choice.model ? Boolean(model?.cloud || fallback?.cloud) : choice.cloud
   const source = ((purpose === 'quote' || purpose === 'proposal') && 'source' in inputs && inputs.source ? '所选定稿需求、' : '') +
     (purpose === 'requirement' ? '需求简述及本次上传素材的提取文本'
     : purpose === 'quote' ? '采购需求、报价条目及用于匹配的目录名称和货号'
     : ['proposal', 'operations'].includes(purpose) ? '任务信息及上传素材的提取文本' : '所选需求版本的内容')
   const references = choice.documents.length ? '及参考资料的相关片段' : ''
   const revisionContent = revision ? (purpose === 'plan' ? '，以及现有计划和修改意见' : '，以及本次所选历史版本和修改意见') : ''
-  const skillContent = choice.skills.length ? '，以及所选技能的规则和示例' : ''
+  const skillContent = skills.length ? '，以及所选技能的规则和示例' : ''
   if (allowCloud && !await confirmCloudUsage(`模板提示词、${source}${references}${revisionContent}${skillContent}`, model,
-    (references ? '检索查询也可能发送至用于该资料索引的公网向量模型。' : '') + extra)) return null
-  return { ...inputs, purpose, template: template.id, version: template.version, documents: choice.documents, model: choice.model, allowCloud, skills: choice.skills }
+    (references && (!model || model.cloud) ? '检索查询也可能发送至用于该资料索引的公网向量模型。' : '') + extra, fallback)) return null
+  return { ...inputs, purpose, template: template.id, version: template.version, documents: choice.documents, model: choice.model,
+    fallbackModel: fallback?.id, allowCloud, skills }
 }
 
 export async function generate(project: number, purpose: string, options: GenerationOptions | undefined,

@@ -75,10 +75,18 @@ final class FileGeneration {
         return "upstream-500".equals(failure) || "upstream-502".equals(failure) || "upstream-503".equals(failure);
     }
 
+    static boolean timedOut(String failure) {
+        return "gateway-timeout".equals(failure) || "upstream-408".equals(failure) || "upstream-504".equals(failure);
+    }
+
     static String recovery(String kind, String failure, String detail, int attempt) {
         String previous = "\n上次未收到完整 JSON。";
         if (!"prototype".equals(kind)) return previous
                 + "请完整重新输出一个 JSON 对象，所有必填字段均应出现。删去重复描述与格式标记，保留来源中的关键事实和验收要求。";
+        if (timedOut(failure)) return """
+                \n上次模型调用超时。本次直接输出完整的 screens JSON，保留模板要求的全部页面、业务字段和跳转。
+                减少每页重复的解释与示例数据，优先保留能操作的控件、实际状态和错误恢复路径。不要限制页面数，也不要添加说明文字。
+                """;
         String reason = detail != null ? detail : switch (failure) {
             case "invalid-json" -> "返回内容无法解析为完整 JSON";
             case "output-truncated" -> "返回内容在输出过程中被截断";
@@ -113,6 +121,11 @@ final class FileGeneration {
             case "upstream-401", "upstream-403" -> "模型服务拒绝访问。请检查 API Key、调用权限和网关配置。";
             case "upstream-402" -> "模型服务余额不足。请检查服务商账户额度。";
             case "upstream-429" -> "模型服务限流。请稍后重试或切换模型。";
+            case "model-overloaded" -> "模型服务当前负载过高。请稍后重试，或选择其他已启用的模型。";
+            case "model-concurrency-limit" -> "模型服务达到并发上限。请等待其他请求完成后重试。";
+            case "model-minute-limit" -> "模型服务达到每分钟请求数或 Token 用量上限。请稍后重试。";
+            case "model-daily-limit" -> "模型服务达到每日调用或 Token 用量上限。请等待额度重置，或选择其他已启用的模型。";
+            case "model-billing-quota" -> "模型服务账户的余额或可用额度不足。请检查服务商账户。";
             case "upstream-500", "upstream-502", "upstream-503" -> "模型服务暂时不可用。请稍后重试，或选择其他已启用的模型。";
             default -> "模型调用失败。请在用量明细查看原因后重试。";
         };

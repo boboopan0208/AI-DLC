@@ -30,7 +30,9 @@ public class AiSettings {
             officeTemplate(2, "proposal", "pptx", "企业售前方案", "按客户现状和目标、方案架构、实施计划、交付里程碑、可核验案例和风险整理汇报提纲。"),
             officeTemplate(3, "operations", "docx", "运维服务月报", "按服务概况、指标、巡检与工单、故障和变更、风险、改进计划编写正式报告。保留已核实的结论和数据来源。"),
             officeTemplate(4, "operations", "pptx", "运维服务回顾", "按周期总结、服务指标、重点事件、改进建议与后续事项整理汇报。每页表达一项主题，使用简短条目。"),
-            officeTemplate(5, "plan", null, "企业项目计划", "根据交付目标、定版需求、团队资源和风险编制可执行的项目计划。区分承诺事项和待确认事项。"));
+            officeTemplate(5, "plan", null, "企业项目计划", "根据交付目标、定版需求、团队资源和风险编制可执行的项目计划。区分承诺事项和待确认事项。"),
+            officeTemplate(6, "prototype", null, "企业高保真交互原型", "按定稿需求设计可演示的完整业务工作台。关键操作需要更新合成数据，并在关联页面展示变更。"),
+            officeTemplate(7, "proposal", "pptx", "定稿原型转售前 PPTX", "基于指定定稿原型和关联需求编排售前汇报。逐页写清业务结论、可演示的操作及采用的原型页面。"));
     private static final Pattern CREDENTIAL_SHAPE = Pattern.compile("(?i)(?:sk|ak|pk)[-_][a-z0-9][a-z0-9_-]{15,}");
     static final String MODEL_ID_REQUIRED = "模型 ID 疑似填入了 API Key。请将密钥填入 API Key 栏，并填写服务商提供的模型 ID。";
     private final JdbcClient jdbc;
@@ -275,7 +277,8 @@ public class AiSettings {
             require(rule != null && rule.id() != null && ids.add(rule.id()) && valid(rule.name(), 80)
                     && rule.purpose() != null && (PURPOSES.contains(rule.purpose()) || Set.of("all", "knowledge", "embedding", "polish").contains(rule.purpose()))
                     && rule.minimumInput() >= 0
-                    && rule.timeout() >= 3 && rule.timeout() <= 90 && rule.models() != null && !rule.models().isEmpty()
+                    && rule.timeout() >= 3 && rule.timeout() <= ("prototype".equals(rule.purpose()) ? 900 : 90)
+                    && rule.models() != null && !rule.models().isEmpty()
                     && rule.models().size() <= 3 && new HashSet<>(rule.models()).size() == rule.models().size()
                     && rule.models().stream().allMatch(id -> find(models, id) != null), "路由规则无效，请检查模型、范围和超时。");
         }
@@ -351,9 +354,11 @@ public class AiSettings {
     }
 
     private static Template officeTemplate(int number, String purpose, String format, String name, String prompt) {
-        return new Template(UUID.fromString("3cc9109a-998f-43ea-ad1c-00000000000" + number), 1, purpose, name, prompt,
+        return new Template(presetId(number), 1, purpose, name, prompt,
                 null, true, null, null, null, format);
     }
+
+    static UUID presetId(int number) { return UUID.fromString("3cc9109a-998f-43ea-ad1c-00000000000" + number); }
 
     public record State(long revision, Configuration configuration) {
         public State forAdministration() {

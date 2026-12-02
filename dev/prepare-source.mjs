@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -68,6 +68,8 @@ function prepare(name) {
     writeFileSync(path.join(checkout, "yudao-server", "pom.xml"), serverPom);
   } else {
     const target = path.join(checkout, "src", "views", "dlc");
+    const replacedPolishComponent = path.join(target, "ProposalPolish.vue");
+    if (existsSync(replacedPolishComponent)) unlinkSync(replacedPolishComponent);
     copyModule(path.join(root, "platform", "frontend"), target);
     const docx = readFileSync(path.join(root, "demo", "export.js"), "utf8");
     writeFileSync(path.join(target, "docx.js"), docx + "\nexport const download = globalThis.DlcExport.download;\n");

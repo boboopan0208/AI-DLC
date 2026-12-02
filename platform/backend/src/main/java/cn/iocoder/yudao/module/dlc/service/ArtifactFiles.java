@@ -118,10 +118,10 @@ final class ArtifactFiles {
                     """;
         }
         return """
-                输出对象字段 screens，为 2 到 12 个与需求匹配的页面。设计入口、主流程、关键分支、状态反馈和必要的恢复路径，切勿套用固定审批页。
+                输出对象字段 screens，包含模板和定稿需求所需的全部页面。依据业务范围决定页数，覆盖主流程、关键分支、状态反馈和必要的恢复路径。
                 每页包含 key（唯一的英文字母或数字标识，可含连字符）、name、description、fields、actions。具体写明页面信息和业务规则。
-                fields 是 0 到 10 个输入控件，每项有 label、type（text、textarea、number、date、select、checkbox）、required 布尔值，
-                select 还需 2 到 8 个字符串 options。actions 是 0 到 6 个可点按的操作，每项有 label 和 target（目标页面的 key）。
+                fields 是输入控件数组，每项有 label、type（text、textarea、number、date、select、checkbox）、required 布尔值，
+                select 还需至少两个字符串 options。actions 是可点按的操作数组，每项有 label 和 target（目标页面的 key）。
                 需要跳转的操作应引用已有页面的 key。纯展示页面的 actions 可以为空。根据修改意见调整上一版本中的页面、输入项、交互和业务分支。
                 页面可提供 navigation 布尔值（是否为一级菜单）和 blocks（最多 5 个有结构的展示组件）。
                 blocks 每项含 type 和 title。list、stats、steps 含 items（不超过 8 条，每条 label 和 value 均为字符串）。

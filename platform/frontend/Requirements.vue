@@ -55,7 +55,7 @@
           <div class="dlc-card-heading">
             <label :for="`dlc-field-${key}`">{{ label }}</label>
             <div v-if="canEdit" class="dlc-actions">
-              <el-button link type="primary" :disabled="!editor[key]?.trim()" :aria-label="`AI 润色 ${label}`" @click="openPolish(key, label)">AI 润色</el-button>
+              <TextPolish v-if="current?.draft" :key="current.id" v-model="editor[key]" :project="project.id" :requirement="current.id" :field="key" :label="label" />
               <el-button link type="primary" :icon="MagicStick" :aria-label="`模拟改写 ${label}`" @click="startRewrite(key, label)">模拟改写</el-button>
             </div>
           </div>
@@ -114,21 +114,6 @@
     </el-form>
   </el-dialog>
 
-  <el-dialog v-model="polishOpen" :title="`AI 润色 · ${polishLabel}`" width="min(720px, 94vw)">
-    <el-form label-position="top" @submit.prevent="runPolish">
-      <el-form-item label="原文"><div class="dlc-polish-text">{{ polishSource }}</div></el-form-item>
-      <ModelPicker v-if="polishModels.length" v-model:selection="polishModel" :models="polishModels" />
-      <el-alert v-else-if="!polishLoading" title="暂无可用文本生成模型，请检查模型管理。" type="info" :closable="false" />
-      <el-form-item v-if="polishResult" :label="`润色建议 · ${polishResult.model}`"><div class="dlc-polish-text">{{ polishResult.text }}</div></el-form-item>
-      <el-alert v-if="polishChangedFacts" title="建议中的数字或编号发生变化，采纳前请核对。" type="warning" :closable="false" />
-      <el-alert v-if="polishStale" title="当前草稿已变更，请关闭后重新发起润色。" type="warning" :closable="false" />
-      <div class="dlc-actions dlc-polish-actions">
-        <el-button @click="polishOpen = false">取消</el-button>
-        <el-button native-type="submit" :loading="polishing || polishLoading" :disabled="!polishModels.length || polishStale">生成润色建议</el-button>
-        <el-button v-if="polishResult" type="primary" :disabled="polishStale || polishing" @click="applyPolish">采纳到草稿</el-button>
-      </div>
-    </el-form>
-  </el-dialog>
 </template>
 
 <script setup lang="ts">
@@ -139,9 +124,9 @@ import GenerationOptions from './GenerationOptions.vue'
 import ArtifactVersions from './ArtifactVersions.vue'
 import DeliveryWizard from './DeliveryWizard.vue'
 import ArtifactTrace from './ArtifactTrace.vue'
-import ModelPicker from './ModelPicker.vue'
-import { confirmCloudUsage, generationRequest, generationOptions, mockChoice, numberTokens, polishSection, requirementOptions as options } from './ai'
-import type { GenerationOptions as Options, ModelChoice, ModelSelection } from './ai'
+import TextPolish from './TextPolish.vue'
+import { generationRequest, generationOptions, mockChoice, requirementOptions as options } from './ai'
+import type { GenerationOptions as Options } from './ai'
 import { download } from './docx'
 import { downloadAttachment, sections, sourceKey, upload } from './workspace'
 import type { Attachment, Fields, Requirement, WorkspaceProps } from './workspace'
@@ -183,21 +168,6 @@ const prompts: Record<string, string> = {
   acceptance: '验收时分别验证正常流程、退回流程和权限边界。',
   questions: '为每项待确认事项指定确认人和完成日期。'
 }
-const polishOpen = ref(false)
-const polishing = ref(false)
-const polishLoading = ref(false)
-const polishKey = ref('')
-const polishLabel = ref('')
-const polishSource = ref('')
-const polishTarget = ref('')
-const polishDraft = shallowRef<Fields>()
-const polishModels = ref<ModelChoice[]>([])
-const polishModel = ref<ModelSelection>({ cloud: false })
-const polishResult = ref<{ text: string; model: string }>()
-let polishSession = 0
-const polishStale = computed(() => !canEdit.value || !!version.value || current.value?.id !== polishTarget.value
-  || current.value.draft !== polishDraft.value || editor[polishKey.value] !== polishSource.value)
-const polishChangedFacts = computed(() => !!polishResult.value && numberTokens(polishSource.value) !== numberTokens(polishResult.value.text))
 const file = ref<File>()
 const uploaded = ref<Attachment>()
 const fileInputKey = ref(0)
@@ -214,8 +184,6 @@ watch(current, item => {
   for (const key of Object.keys(editor)) delete editor[key]
   Object.assign(editor, emptyFields(), item?.draft)
 }, { immediate: true })
-watch(polishOpen, open => { if (!open) polishSession++ }, { flush: 'sync' })
-onUnmounted(() => { polishSession++ })
 
 function select(item: Requirement, number?: number | 'draft') {
   return router.replace({ path: '/dlc/requirements', query: { project: props.project.id, requirement: item.id,
@@ -233,53 +201,6 @@ function startRewrite(key: string, label: string) {
 function applyRewrite() {
   editor[rewriteKey.value] = suggestion.value
   rewriteOpen.value = false
-}
-
-async function openPolish(key: string, label: string) {
-  const item = current.value
-  if (!item?.draft || !editor[key]?.trim()) return
-  const session = ++polishSession
-  polishTarget.value = item.id
-  polishDraft.value = item.draft
-  polishKey.value = key
-  polishLabel.value = label
-  polishSource.value = editor[key]
-  polishModels.value = []
-  polishModel.value = { cloud: false }
-  polishResult.value = undefined
-  polishing.value = false
-  polishLoading.value = true
-  polishOpen.value = true
-  try {
-    const { models } = await generationOptions(props.project.id, 'polish')
-    if (session !== polishSession) return
-    polishModels.value = models
-  } catch { /* The request handler presents the error. */ }
-  finally { if (session === polishSession) polishLoading.value = false }
-}
-
-async function runPolish() {
-  if (polishing.value || polishLoading.value || polishStale.value || !polishModels.value.length) return
-  const session = polishSession
-  const selected = polishModels.value.find(model => model.id === polishModel.value.model)
-  const allowCloud = selected?.cloud ?? polishModel.value.cloud
-  polishing.value = true
-  polishResult.value = undefined
-  try {
-    if (allowCloud && !await confirmCloudUsage('当前区块标题及正文', selected)) return
-    if (session !== polishSession || polishStale.value) return
-    const result = await polishSection(props.project.id, {
-      requirement: polishTarget.value, section: polishKey.value, text: polishSource.value, model: selected?.id, allowCloud
-    })
-    if (session === polishSession) polishResult.value = result
-  } catch { /* The request handler presents the error. */ }
-  finally { if (session === polishSession) polishing.value = false }
-}
-
-function applyPolish() {
-  if (polishStale.value || !polishResult.value) return
-  editor[polishKey.value] = polishResult.value.text
-  polishOpen.value = false
 }
 
 function followUp(target: 'prototypes' | 'plan') {
@@ -416,6 +337,4 @@ async function downloadFile() {
 .dlc-document-section h3, .dlc-document-section label { font-size: 14px; font-weight: 650; }
 .dlc-brief { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 140px; overflow-y: auto; }
 .dlc-version-row { padding: 4px 0; }
-.dlc-polish-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; width: 100%; }
-.dlc-polish-actions { justify-content: flex-end; }
 </style>

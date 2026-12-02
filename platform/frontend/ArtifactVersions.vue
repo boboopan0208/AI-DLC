@@ -42,9 +42,14 @@
               link type="primary" :disabled="acting" @click="publish(row)">设为当前定稿</el-button>
             <el-button v-if="kind === 'prototype' && editable && !row.legacy && !row.publishedNumber" link type="primary"
               :disabled="acting" @click="publish(row)">设为当前版本</el-button>
+            <el-button v-if="kind === 'prototype' && editable && row.publishedNumber && router.hasRoute('DlcProposals')" link type="primary"
+              @click="router.push({ name: 'DlcProposals', query: { project, prototype: row.id } })">生成售前方案</el-button>
           </template>
           <el-button v-else-if="editable && row.status === 'failed'" link type="primary" :disabled="acting" @click="retry(row)">重试</el-button>
-          <el-button v-if="editable && kind === 'prototype' && row.status === 'failed'" link @click="emit('regenerate', row)">调整后再生成</el-button>
+          <template v-if="editable && kind === 'prototype' && row.status === 'failed'">
+            <el-button link type="primary" :disabled="acting" @click="chooseRetryModel(row)">换模型重试</el-button>
+            <el-button link @click="emit('regenerate', row)">调整后再生成</el-button>
+          </template>
         </template>
       </el-table-column>
     </el-table>
@@ -60,12 +65,26 @@
       </section>
     </div>
   </el-dialog>
+  <el-dialog :model-value="!!retryRow" title="换模型重试" width="min(520px, 94vw)" :close-on-click-modal="!acting"
+    @update:model-value="open => { if (!open) retryRow = undefined }">
+    <el-form label-position="top" @submit.prevent="submitModelRetry">
+      <p class="dlc-muted">沿用该任务的定稿需求、模板、参考资料、技能和修改意见，在同一个原型下生成新版本。</p>
+      <el-form-item label="重试模型" required>
+        <el-select v-model="retryModelId" aria-label="重试模型" class="dlc-form-wide" :loading="loadingModels" placeholder="选择启用的模型">
+          <el-option v-for="model in retryModels" :key="model.id" :value="model.id" :label="`${model.name} · ${model.cloud ? '公网' : '内网'}`" />
+        </el-select>
+      </el-form-item>
+      <el-button type="primary" native-type="submit" :loading="acting" :disabled="!retryModelId || loadingModels">提交重试</el-button>
+    </el-form>
+  </el-dialog>
 </template>
 
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useRouter } from 'vue-router'
 import ArtifactTrace from './ArtifactTrace.vue'
-import { confirmCloudUsage } from './ai'
+import { confirmCloudUsage, generationOptions } from './ai'
+import type { ModelChoice } from './ai'
 import { styleLabel } from './prototypeStyle'
 import type { PrototypeStyle } from './prototypeStyle'
 import { artifactFile, downloadArtifact, legacyHtml, prdSections, previewHtml, publishArtifact, readPrd, retryArtifact, versionsOf } from './artifacts'
@@ -73,6 +92,7 @@ import type { ArtifactKind, ArtifactRevision } from './artifacts'
 
 const props = defineProps<{ project: number; kind: ArtifactKind; artifact: string; title: string; refreshKey: number;
   editable: boolean; owner?: boolean; published?: number; legacy?: boolean; selected?: string; legacyStyle?: PrototypeStyle }>()
+const router = useRouter()
 const emit = defineEmits<{ regenerate: [row?: ArtifactRevision]; published: [number: number];
   select: [id: string]; viewPublished: [number: number] }>()
 type Row = ArtifactRevision & { legacy?: boolean }
@@ -83,6 +103,10 @@ const acting = ref(false)
 const previewOpen = ref(false)
 const previewNumber = ref(0)
 const content = ref<Record<string, string>>({})
+const retryRow = ref<Row>()
+const retryModelId = ref<string>()
+const retryModels = ref<ModelChoice[]>([])
+const loadingModels = ref(false)
 const labels = { queued: '排队中', running: '生成中', succeeded: '已生成', failed: '失败' }
 const rows = computed<Row[]>(() => props.legacy
   ? [...versions.value, { id: 'legacy', kind: props.kind, artifactId: props.artifact, status: 'succeeded', number: 1,
@@ -108,7 +132,7 @@ async function load() {
   }
 }
 
-watch(() => props.artifact, () => { versions.value = []; loaded.value = false; void load() }, { immediate: true })
+watch(() => props.artifact, () => { versions.value = []; loaded.value = false; retryRow.value = undefined; void load() }, { immediate: true })
 watch(() => [props.artifact, props.selected], () => { previewRequested++; previewOpen.value = false })
 watch(() => props.refreshKey, () => { void load() })
 const timer = setInterval(() => {
@@ -155,11 +179,33 @@ async function publish(row: Row) {
   finally { acting.value = false }
 }
 
-async function retry(row: Row) {
+async function chooseRetryModel(row: Row) {
+  retryRow.value = row
+  retryModelId.value = undefined
+  retryModels.value = []
+  loadingModels.value = true
+  try {
+    const options = await generationOptions(props.project, 'prototype')
+    if (retryRow.value?.id === row.id) retryModels.value = options.models
+  } catch { /* The request handler presents the error. */ }
+  finally { if (retryRow.value?.id === row.id) loadingModels.value = false }
+}
+
+function submitModelRetry() {
+  const row = retryRow.value
+  const model = retryModels.value.find(item => item.id === retryModelId.value)
+  if (row && model) void retry(row, model)
+}
+
+async function retry(row: Row, model?: ModelChoice) {
+  if (acting.value) return
   acting.value = true
   try {
-    if (row.cloud && !await confirmCloudUsage('本次文件生成所用的模板、来源资料、历史版本、修改意见和已选技能')) return
-    await retryArtifact(props.project, row.id, row.cloud)
+    const cloud = model?.cloud ?? row.cloud
+    if (cloud && !await confirmCloudUsage('本次文件生成所用的模板、来源资料、历史版本、修改意见和已选技能', model)) return
+    await retryArtifact(props.project, row.id, cloud, model?.id)
+    retryRow.value = undefined
+    ElMessage.success('重试任务已提交')
     await load()
   } catch { /* The request handler presents the error. */ }
   finally { acting.value = false }

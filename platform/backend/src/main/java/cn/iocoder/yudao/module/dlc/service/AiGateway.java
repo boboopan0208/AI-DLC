@@ -14,6 +14,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -98,8 +99,12 @@ public class AiGateway {
     }
 
     public JsonNode fileChat(long tenant, AiSettings.Model model, String instruction, String context, Integer maxTokens, int timeout, List<String> images) {
-        Map<String, ?> options = FileGeneration.deepSeek(model) ? Map.of("response_format", Map.of("type", "json_object"),
-                "extra_body", Map.of("thinking", Map.of("type", "disabled"))) : structuredOptions(model);
+        var options = new LinkedHashMap<String, Object>();
+        options.put("timeout", timeout);
+        if (FileGeneration.deepSeek(model)) {
+            options.put("response_format", Map.of("type", "json_object"));
+            options.put("extra_body", Map.of("thinking", Map.of("type", "disabled")));
+        } else options.putAll(structuredOptions(model));
         if (images.isEmpty()) return chat(tenant, model.connection(), instruction, context, maxTokens, timeout, options);
         var parts = new java.util.ArrayList<Map<String, ?>>();
         parts.add(Map.of("type", "text", "text", context));
@@ -144,7 +149,8 @@ public class AiGateway {
                             : HttpRequest.BodyPublishers.ofString(JsonUtils.toJsonString(data))).build();
             var response = http.send(request, HttpResponse.BodyHandlers.ofString());
             int status = response.statusCode();
-            if (status < 200 || status >= 300) throw new GatewayFailure(upstreamFailure(status, response.body()), status);
+            if (status < 200 || status >= 300) throw new GatewayFailure(upstreamFailure(status, response.body()), status,
+                    ModelRateLimit.retryAfter(response.headers().firstValue("Retry-After").orElse(null), Instant.now()));
             return RESPONSE.readTree(response.body());
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
@@ -160,12 +166,14 @@ public class AiGateway {
 
     private static String upstreamFailure(int status, String body) {
         if (status == 413) return "model-context-limit";
-        if (status == 400) {
+        if (status == 400 || status == 429) {
             try {
                 var root = RESPONSE.readTree(body);
                 if (root == null) return "upstream-" + status;
                 var error = root.path("error");
                 String code = error.path("code").asText("");
+                if (status == 429) return ModelRateLimit.classify(code, error.path("type").asText(""),
+                        error.path("message").asText(error.asText(root.path("message").asText(""))));
                 String message = error.path("message").asText("").toLowerCase(java.util.Locale.ROOT);
                 if ("context_length_exceeded".equals(code) || message.contains("maximum context length")
                         || message.contains("context window") || message.contains("context length exceeded")) return "model-context-limit";
@@ -200,7 +208,14 @@ public class AiGateway {
 
     public static final class GatewayFailure extends RuntimeException {
         private final int status;
-        GatewayFailure(String reason, int status) { super(reason); this.status = status; }
+        private final long retryAfter;
+        GatewayFailure(String reason, int status) { this(reason, status, 0); }
+        GatewayFailure(String reason, int status, long retryAfter) {
+            super(reason);
+            this.status = status;
+            this.retryAfter = retryAfter;
+        }
         public int status() { return status; }
+        long retryAfter() { return retryAfter; }
     }
 }

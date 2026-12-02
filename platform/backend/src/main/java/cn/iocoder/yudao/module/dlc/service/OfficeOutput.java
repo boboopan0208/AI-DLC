@@ -135,7 +135,7 @@ public final class OfficeOutput {
             case "proposal" -> "沿用输入中的方案大纲和核心思路。覆盖客户目标、解决方案、实施路线、交付计划和风险。"
                     + "每个章节是一个可独立呈现的要点，可提供 layout 字段（summary、comparison、roadmap、architecture、risks、metrics）。"
                     + "对于对比、路线、架构及指标，每个步骤或项目单独一行，尽量控制为 2 至 6 行。"
-                    + "仅在已有授权资料支持时引用案例。把未验证的竞品信息列为待确认项。";
+                    + "仅在已有授权资料支持时引用案例。把未验证的竞品信息列为待确认项。若输入含 confirmedPrototype，章节可用 screen 字段引用其中已有的页面 key。";
             default -> "覆盖服务总结、已完成工作、事件与变更、风险及改进建议。仅使用已给出的运营数据，缺失信息标为待补充。";
         };
         return task + "\n返回 {\"sections\":[{\"title\":\"章节标题\",\"text\":\"可编辑的分行正文\"}]}。"
@@ -153,15 +153,38 @@ public final class OfficeOutput {
                 throw new FileGeneration.OutputFailure("invalid-output");
             }
             String layout = node.path("layout").asText("summary");
+            String screen = node.path("screen").asText("");
             sections.add(new Section(title.strip(), text.strip(),
-                    Set.of("summary", "comparison", "roadmap", "architecture", "risks", "metrics").contains(layout) ? layout : "summary"));
+                    Set.of("summary", "comparison", "roadmap", "architecture", "risks", "metrics").contains(layout) ? layout : "summary",
+                    PrototypeData.key(screen) ? screen : null));
         }
         return sections;
     }
 
     static JsonNode content(Task task, List<Section> sections) {
-        return JsonUtils.parseObject(JsonUtils.toJsonString(Map.of("sections", sections, "lines", task.lines(), "metrics", task.metrics(),
-                "effort", task.input().effort() == null ? List.of() : task.input().effort())), JsonNode.class);
+        var content = new LinkedHashMap<String, Object>(Map.of("sections", sections, "lines", task.lines(), "metrics", task.metrics(),
+                "effort", task.input().effort() == null ? List.of() : task.input().effort()));
+        if (task.prototype() != null) content.put("prototype", task.prototype());
+        return JsonUtils.parseObject(JsonUtils.toJsonString(content), JsonNode.class);
+    }
+
+    static byte[] withScreenshots(byte[] original, Map<String, byte[]> screenshots) throws IOException {
+        if (screenshots.isEmpty()) return original;
+        try (var slides = new XMLSlideShow(new ByteArrayInputStream(original)); var output = new ByteArrayOutputStream()) {
+            var size = slides.getPageSize();
+            for (var screenshot : screenshots.entrySet()) {
+                var page = slides.createSlide();
+                var title = page.createTextBox();
+                title.setAnchor(new Rectangle2D.Double(size.width * .055, size.height * .04, size.width * .89, size.height * .1));
+                title.setText(screenshot.getKey());
+                var image = page.createPicture(slides.addPicture(screenshot.getValue(), org.apache.poi.sl.usermodel.PictureData.PictureType.PNG));
+                double height = Math.min(size.height * .79, size.width * .9 * 720 / 1280);
+                double width = height * 1280 / 720;
+                image.setAnchor(new Rectangle2D.Double((size.width - width) / 2, size.height * .16, width, height));
+            }
+            slides.write(output);
+            return output.toByteArray();
+        }
     }
 
     static void checkLayout(String format, Path layout) {
@@ -328,7 +351,7 @@ public final class OfficeOutput {
     public record Input(String format, OfficeLibrary.Reference layout, String title, String client, String notes,
                         String industry, String size, String competitors, LocalDate from, LocalDate to,
                         List<UUID> materials, List<Quantity> quantities, BigDecimal tax, BigDecimal discount, Metrics metrics,
-                        String outline, String approach, List<Effort> effort) {}
+                        String outline, String approach, List<Effort> effort, UUID prototypeVersion) {}
     public record Quantity(String code, BigDecimal quantity) {}
     public record Role(String name, Integer people) {}
     public record Effort(String category, String role, Integer people, BigDecimal daysPerPerson, String basis) {
@@ -336,6 +359,12 @@ public final class OfficeOutput {
     }
     public record Metrics(Integer tickets, Integer withinSla, BigDecimal responseMinutes) {}
     public record Line(String code, String name, String unit, BigDecimal quantity, BigDecimal unitPrice, BigDecimal net, BigDecimal tax, BigDecimal total) {}
-    public record Task(Input input, List<Line> lines, Map<String, String> metrics) {}
-    public record Section(String title, String text, String layout) {}
+    public record PrototypePage(String key, String name, String description) {}
+    public record PrototypeSource(UUID id, String title, int number, String requirement, int requirementVersion, List<PrototypePage> pages) {}
+    public record Task(Input input, List<Line> lines, Map<String, String> metrics, PrototypeSource prototype) {
+        Task(Input input, List<Line> lines, Map<String, String> metrics) { this(input, lines, metrics, null); }
+    }
+    public record Section(String title, String text, String layout, String screen) {
+        Section(String title, String text, String layout) { this(title, text, layout, null); }
+    }
 }

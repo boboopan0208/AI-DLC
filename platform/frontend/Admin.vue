@@ -21,7 +21,7 @@
                 <el-form-item label="项目编号（可选）"><el-input-number v-model="rule.projectId" :min="1" controls-position="right" /></el-form-item>
                 <el-form-item label="候选模型（按添加顺序）"><el-select v-model="rule.models" multiple :multiple-limit="3"><el-option v-for="item in cfg?.models" :key="item.id" :label="item.name" :value="item.id!" /></el-select></el-form-item>
                 <el-form-item label="最小输入长度（字符）"><el-input-number v-model="rule.minimumInput" :min="0" /></el-form-item>
-                <el-form-item label="每次调用超时（秒）"><el-input-number v-model="rule.timeout" :min="3" :max="90" /></el-form-item>
+                <el-form-item label="每次调用超时（秒）"><el-input-number v-model="rule.timeout" :min="3" :max="rule.purpose === 'prototype' ? 900 : 90" /></el-form-item>
               </el-form>
             </div>
             <el-empty v-if="!rules.length" description="暂无自定义路由规则" :image-size="65" />

@@ -79,6 +79,8 @@ node dev/verify-workspace.mjs after-restart
 
 需求区块可使用真实模型润色，用户在原文与建议对照后采纳到草稿。原型生成可选择手机小程序或企业 B/S 的页面模板和配色，也可以一次提交两个终端的 HTML 生成任务。企业管理员可在「技能库（SkillHub）」导入 Markdown、发布规则与示例，再在需求、原型和项目计划的生成表单中按版本引用。选择公网模型时，确认框会列出纳入调用的技能内容。
 
+原型页数由定稿需求和生成模板决定。后台原型任务的默认单次调用超时为 360 秒，可通过 `DLC_AI_PROTOTYPE_TIMEOUT_SECONDS` 调整。自动路由匹配规则时使用规则的超时，原型专用规则可配置 3 到 900 秒。遇到模型超时，系统保留全部页面要求并精简每页的重复说明后重试。
+
 平台默认不限制输入或输出 Token。在「模型管理 → 高级设置」填写正数可对该模型启用上限，填 0 则交由模型服务决定。旧配置的上下文数字不再作为拦截条件。原型生成先在本地兼容可修正的 JSON、控件和展示组件格式，再针对无法修正的问题调用模型。若首次修复仍有 JSON 或结构错误，原型生成还会尝试一次简化结构。每次调用分别计量，仍无法修复的结构问题会显示对应的校验原因。已开启金额硬预算时，使用由模型配置或服务商确定的最大输出预留费用。
 
 ### 接入真实模型
@@ -117,6 +119,7 @@ node dev/verify-dashboard.mjs
 node dev/verify-versioned-plans.mjs
 node dev/verify-ai.mjs
 node dev/verify-artifacts.mjs
+node dev/verify-prototype-pages.mjs
 node dev/verify-polish.mjs
 node dev/verify-skills-and-styles.mjs
 node dev/verify-knowledge.mjs

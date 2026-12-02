@@ -24,8 +24,28 @@ if (live) {
   for (const id of ['deepseek-flash', 'kimi-k3.1-pro']) assert.ok(actual.get(id), 'Missing native deployment for ' + id);
 }
 const forwarded = [];
+const rateAttempts = new Map();
 const gateway = await listen({ port, stub: true, key, forwardChat: async (name, payload) => {
   if (name === 'fixture-http500-' + short) return [500, { error: { code: 'synthetic-500' } }];
+  const rateCase = name === 'kimi-k3.1-pro' && payload.messages[0].content.match(/DLC429_(\w+)/)?.[1];
+  if (rateCase) {
+    const times = rateAttempts.get(rateCase) ?? [];
+    times.push(Date.now());
+    rateAttempts.set(rateCase, times);
+    const limited = (message, seconds) => [429, { error: { type: 'throttling', message: message + ' fixture-private-429' } },
+      seconds == null ? {} : { 'retry-after': String(seconds) }];
+    if (rateCase === 'engine' && times.length <= 2) return limited('LiteLLM RateLimitError: The engine is overloaded', 5);
+    if (rateCase === 'minute' && times.length === 1) return limited('request reached organization TPM rate limit', 2);
+    if (rateCase === 'daily') return limited('request reached organization TPD rate limit');
+    if (rateCase === 'quota') return limited('exceeded_current_quota_error');
+    if (rateCase === 'longwait') return limited('engine_overloaded_error', 300);
+    if (rateCase === 'fallback') return limited('engine_overloaded_error', times.length === 1 ? 5 : 300);
+    if (rateCase === 'server' && times.length === 1) {
+      await pause(10100);
+      return [500, { error: { code: 'synthetic-late-server-error' } }];
+    }
+    return fixtureAnswer(payload, name, false);
+  }
   if (!actual.has(name)) return fixtureAnswer(payload, name, false);
   assert.ok(JSON.stringify(payload.messages).includes(marker), 'Only this run’s synthetic request can be forwarded.');
   const response = await fetch('http://127.0.0.1:49151/v1/chat/completions', {
@@ -76,6 +96,9 @@ try {
     template: templates[purpose].id, version: templates[purpose].version });
   async function output(kind, options) {
     const job = await ok(artifact, { kind, name: marker + ' ' + kind, request: options });
+    return waitForOutput(job, kind);
+  }
+  async function waitForOutput(job, kind) {
     const deadline = Date.now() + 200000;
     while (Date.now() < deadline) {
       const row = (await ok(artifact + '?kind=' + kind + '&artifact=' + job.artifactId)).find(item => item.id === job.id);
@@ -101,11 +124,13 @@ try {
   assert.match(blocked.error, /暂时不可用/);
   assert.ok(!(await ok(ai + '/usage')).details.some(row => row.model === kimi.name));
 
+  let publishedSource;
   for (const chosen of [deepseek, kimi]) {
     const prd = await output('requirement', { ...settings('requirement', chosen === kimi ? undefined : chosen), ...brief });
     assert.equal(prd.model, chosen.name);
     await verifyFile(prd, 'wordprocessingml');
     const number = await ok(artifact + '/' + prd.id + '/publish', undefined, 'POST');
+    publishedSource = { source: prd.artifactId, sourceVersion: number };
     const prototype = await output('prototype', { ...settings('prototype', chosen), source: prd.artifactId, sourceVersion: number,
       style: { platform: 'mini-program', preset: 'services', palette: 'green' } });
     assert.equal(prototype.model, chosen.name);
@@ -121,6 +146,61 @@ try {
     assert.equal(plan.data.selected.provenance.model, chosen.name);
     assert.ok(plan.data.selected.document.tasks.length);
     console.log('PASS: ' + chosen.providerModel + ' Word, HTML and versioned plan' + (live ? ' through the real provider' : ''));
+  }
+  if (!live) {
+    for (const [scenario, expectedAttempts, failure, message] of [
+      ['engine', 3, 'model-overloaded'], ['minute', 2, 'model-minute-limit'],
+      ['server', 2, 'upstream-500'], ['daily', 1, 'model-daily-limit', /每日/],
+      ['quota', 1, 'model-billing-quota', /余额或可用额度/],
+      ['longwait', 1, 'model-overloaded', /负载过高/]
+    ]) {
+      const template = (await config('template', { template: { name: marker + ' ' + scenario, purpose: 'prototype',
+        enabled: true, prompt: 'DLC429_' + scenario + ' 仅使用合成资料输出可交互的图书借阅原型。' } })).templates.at(-1);
+      const result = await output('prototype', { ...settings('prototype', kimi), ...publishedSource, template: template.id, version: template.version });
+      if (message) {
+        assert.equal(result.status, 'failed');
+        assert.match(result.error, message);
+        assert.doesNotMatch(result.error, /fixture-private-429/);
+      } else {
+        assert.equal(result.model, kimi.name);
+        await verifyFile(result, 'text/html');
+      }
+      const times = rateAttempts.get(scenario);
+      assert.equal(times.length, expectedAttempts);
+      if (scenario === 'engine') {
+        assert.ok(times[1] - times[0] >= 5000, 'Retry-After was ignored');
+        assert.ok(times[2] - times[1] >= 9000, 'exponential backoff was ignored');
+      }
+      if (scenario === 'minute') assert.ok(times[1] - times[0] >= 2000);
+      assert.ok((await ok(ai + '/usage')).details.some(row => row.model === kimi.name && row.failure === failure));
+    }
+    console.log('PASS: Kimi overload backoff and Retry-After, minute quota recovery, late 500 recovery, and immediate daily/billing diagnostics');
+    const failoverTemplate = (await config('template', { template: { name: marker + ' fallback', purpose: 'prototype',
+      enabled: true, prompt: 'DLC429_fallback 为合成图书借阅需求生成可交互原型。' } })).templates.at(-1);
+    const options = { ...settings('prototype', kimi), ...publishedSource, template: failoverTemplate.id,
+      version: failoverTemplate.version, fallbackModel: deepseek.id, style: { platform: 'mini-program', preset: 'services', palette: 'green' } };
+    const unconfirmed = await json(artifact, { headers, data: { kind: 'prototype', name: marker, request: { ...options, allowCloud: false } } });
+    assert.equal(unconfirmed.code, 409);
+    const duplicate = await json(artifact, { headers, data: { kind: 'prototype', name: marker, request: { ...options, fallbackModel: kimi.id } } });
+    assert.equal(duplicate.code, 400);
+    const delivered = await output('prototype', options);
+    await verifyFile(delivered, 'text/html');
+    assert.equal(delivered.model, deepseek.name);
+    assert.equal(rateAttempts.get('fallback').length, 1, 'The chosen backup should run without further attempts on the overloaded model');
+
+    const pinnedOnly = await output('prototype', { ...options, fallbackModel: undefined });
+    assert.equal(pinnedOnly.status, 'failed');
+    const retryPath = artifact + '/' + pinnedOnly.id + '/retry?model=' + deepseek.id;
+    const deniedRetry = await json(retryPath, { headers, method: 'POST' });
+    assert.equal(deniedRetry.code, 409);
+    const retry = await waitForOutput(await ok(retryPath + '&allowCloud=true', undefined, 'POST'), 'prototype');
+    await verifyFile(retry, 'text/html');
+    assert.equal(retry.model, deepseek.name);
+    assert.equal(retry.artifactId, pinnedOnly.artifactId);
+    assert.equal(retry.source, pinnedOnly.source);
+    assert.equal(retry.sourceVersion, pinnedOnly.sourceVersion);
+    assert.deepEqual(retry.style, pinnedOnly.style);
+    console.log('PASS: chosen DeepSeek fallback delivers the artifact after Kimi overload, and model replacement preserves failed task inputs');
   }
   const { details } = await ok(ai + '/usage');
   assert.ok(details.some(row => row.model === broken.name && row.failure === 'upstream-500'));

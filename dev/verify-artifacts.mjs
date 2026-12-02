@@ -233,7 +233,7 @@ try {
   const normalizedHtml = (await file(normalized.id, 'text/html')).toString('utf8');
   assert.match(normalizedHtml, /data-platform="mini-program" data-preset="services" data-palette="green"/);
   assert.match(normalizedHtml, /&lt;script&gt;不执行&lt;\/script&gt;/);
-  assert.match(normalizedHtml, /<select required>.*新增.*补办/);
+  assert.match(normalizedHtml, /<select required(?: [^>]*)?>.*新增.*补办/);
   assert.match(normalizedHtml, /data-target="review-result"/);
   assert.match(normalizedHtml, /data-column="状态"><\/td>/);
   const normalizedAttempts = (await ok(`/dlc/ai/projects/${project.id}/usage`)).details.filter(row => row.model === variants.name);
